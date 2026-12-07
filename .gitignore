@@ -1,0 +1,22 @@
+# Build outputs
+build/
+*.exe
+*.o
+*.obj
+*.lib
+*.exp
+*.pdb
+*.cubin
+*.ptx
+*.so
+*.dll
+neb-tess-miner
+
+# Runtime datasets, companion binaries, logs, archives
+Cache/
+*.bin
+miners/
+*.log
+*.zip
+*.tar.gz
+live_models.json

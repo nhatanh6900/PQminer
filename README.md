@@ -1,113 +1,149 @@
-# NEB + Pearl Dual Miner v3 — Consumer NVIDIA GPU Release
+# NEB + Pearl Dual Miner v3 (Open Source, 0% Dev Fee)
 
-> **Architecture:** 100% NVIDIA consumer GPUs (`sm_75` / `sm_86` / `sm_89` / `sm_120`, 0 embedded PTX, SASS-only).
-> **Integrity & Dev Fee:** **1.0% NEB-only dev fee** (0% dev/orchestrator fee added to PeakMiner v3 companion), verified by runtime Ed25519 binary self-seal and `SHA256SUMS.txt`.
+> **License:** MIT (100% open source C++17 / CUDA)
+> **Dev Fee:** **0%** — pure open-source build with no telemetry, no binary seal, and no background fee session.
+> **Supported GPUs:** NVIDIA Consumer GPUs (`sm_75` RTX 20, `sm_86` RTX 30, `sm_89` RTX 40, `sm_120` RTX 50).
+> **Prebuilt Releases:** Earlier prebuilt release archives are available under [GitHub Releases](https://github.com/nhatanh6900/PQminer/releases); the `main` branch contains the clean, self-buildable 0% dev-fee source tree.
 
 ## Overview
 
-`neb-tess-miner` (`neb-tess-miner.exe` on Windows x64) pairs a GPU-Direct sub-20 ms NEB TESS solver with seamless pause/resume orchestration (`SIGSTOP`/`SIGCONT` on Linux/HiveOS; `NtSuspendProcess`/`NtResumeProcess` on Windows) for a dual-mined Pearl (`PRL`) worker:
+`neb-tess-miner` pairs a GPU-Direct sub-20 ms NEB TESS (Slot 1) solver with zero-stall pause/resume orchestration (`SIGSTOP`/`SIGCONT` on Linux/HiveOS; `NtSuspendProcess`/`NtResumeProcess` on Windows) for any companion Pearl (`PRL`) miner via `--pearl-cmd`:
 
-- **Simultaneous Multi-Endpoint TLS Stratum (`first-packet-wins`):** Connects over OpenSSL TLS (`TCP_NODELAY`) to multiple InnovLab endpoints concurrently and switches GPUs to TESS Slot 1 blocks with minimal latency.
-- **Zero-Stall Dual Orchestration:** Keeps Pearl mining continuously on Slot 0 (Kepler), pauses Pearl only during NEB TESS Slot 1 bursts, and resumes Pearl immediately when TESS finishes.
-- **Flexible Pearl Companion (`--pearl-cmd`):**
-  - **Current `cert_version=3` pools:** Pair with `PeakMiner` (`miners/peakminer` or `miners\peakminer.exe`).
-  - **Upcoming `cert_version=4` (`ancestor`) pools:** Drop in `pqminer-v4` without changing your NEB configuration.
+- **Simultaneous Multi-Endpoint TLS Stratum (`first-packet-wins`):** Connects over TLS (`TCP_NODELAY`, OpenSSL on Linux / Schannel on Windows) to multiple InnovLab endpoints concurrently (`neb-pool/1` JSON-object Stratum) and switches GPUs to TESS Slot 1 blocks immediately.
+- **Zero-Stall Dual Orchestration:** Keeps your Pearl companion mining continuously during Kepler Slot 0 blocks, pauses the child process during NEB TESS Slot 1 bursts, drains & syncs GPU execution, and resumes Pearl immediately when Slot 0 returns.
+- **Exact Bit-for-Bit Verification:** Every candidate share is verified on CPU against the reference `src/pow/ref/nebhash2.c` implementation before `mining.submit`.
+
+---
 
 ## Requirements
 
 - **OS:**
-  - **Linux / HiveOS:** Linux x64 (`glibc >= 2.34`, OpenSSL 3 / `libssl.so.3`, Ubuntu 22.04 / 24.04 or HiveOS Custom Miner)
-  - **Windows:** Windows 10 / 11 x64 (WDDM driver, single self-contained `neb-tess-miner.exe` with static CRT & static CUDA)
-- **GPU & Driver:** Consumer NVIDIA RTX 20 / 30 / 40 / 50 series (`sm_75`, `sm_86`, `sm_89`, `sm_120`) with a CUDA 12.x-compatible NVIDIA driver (`nvidia-smi` working)
-- **Dataset:** `Cache/neb-datasets.bin` placed alongside or pointed to via `--dataset`
+  - **Linux / HiveOS:** Linux x64, GCC/G++ (`C++17`), OpenSSL development headers (`libssl-dev`), CUDA Toolkit 12.x (`nvcc`)
+  - **Windows 10 / 11 x64:** Visual Studio 2022 (`cl.exe` x64), CUDA Toolkit 12.x (`nvcc.exe`, WDDM driver)
+- **Dataset (`Cache/neb-datasets.bin`):** Required at runtime (not stored in git).
 
-## Quick Start (Linux x64)
+### Dataset Download (`neb-datasets.bin`)
 
-1. Verify archive integrity before running:
+Download the pinned dataset from the official Neural Engine Byte (NEB) release:
 
-```bash
-sha256sum -c SHA256SUMS.txt
-```
+- **Direct download:** https://github.com/SilasEigen/neb/releases/download/v1.1.0/neb-datasets.bin (`16,087,037` bytes)
+- **Releases page:** https://github.com/SilasEigen/neb/releases
+- **SHA256:** `57E22A4B8AACECB2EBAE62F76307DDCCB04198ED5C4BA15C1DEE90CA7A7C2174`
 
-2. Edit wallet addresses and pool endpoints at the top of `start-dual-v3.sh`, ensure the binary and dataset are executable/present, and run:
-
-```bash
-chmod +x neb-tess-miner start-dual-v3.sh
-./start-dual-v3.sh
-```
-
-## Quick Start (Windows 10/11 x64)
-
-1. Verify checksums with PowerShell (`Get-FileHash`) or `CertUtil`:
+Place the file at `Cache/neb-datasets.bin` (or pass `--dataset <path>`). Verify on Windows PowerShell or Linux:
 
 ```powershell
-Get-FileHash .\neb-tess-miner.exe -Algorithm SHA256
+Get-FileHash .\Cache\neb-datasets.bin -Algorithm SHA256
 ```
-
-2. Edit `NEB_WALLET`, `PEARL_WALLET`, and `NEB_DATASET` in `start-dual-v3.bat`, place `Cache\neb-datasets.bin` in the folder, and run `start-dual-v3.bat`.
-
-### Manual CLI Reference
 
 ```bash
-# PeakMiner v3 companion (for cert_version=3 pools)
-./neb-tess-miner \
-  --dataset Cache/neb-datasets.bin \
-  --pool fast-hk1.innovlab.cc:4370 \
-  --pool hk.innovlab.cc:4370 \
-  --pool neb.innovlab.cc:4370 \
-  --wallet <YOUR_NEB_WALLET>.rig01 \
-  --password x \
-  --gpu 0 \
-  --mode fused \
-  --pearl-cmd "./miners/peakminer -c pearl -o stratum+ssl://prl-hk.kryptex.network:8048 -u <YOUR_PRL_WALLET>.rig01 -i 15 --no-color --no-tips -a 12001"
-
-# Drop-in pqminer-v4 companion (when pools enable cert_version=4)
-./neb-tess-miner \
-  --dataset Cache/neb-datasets.bin \
-  --pool fast-hk1.innovlab.cc:4370 \
-  --pool hk.innovlab.cc:4370 \
-  --pool neb.innovlab.cc:4370 \
-  --wallet <YOUR_NEB_WALLET>.rig01 \
-  --password x \
-  --gpu 0 \
-  --mode fused \
-  --pearl-cmd "./pqminer-v4 --pool stratum+ssl://prl-hk.kryptex.network:8048 --user <YOUR_PRL_WALLET>.rig01 --pass x --v4-profile peak --v4-graph auto --api-port 21552"
+sha256sum Cache/neb-datasets.bin
 ```
 
-Common flags:
+---
+
+## Build from Source
+
+### Linux (Ubuntu / Debian / HiveOS)
+
+Install prerequisites (`build-essential`, `libssl-dev`, CUDA Toolkit 12.x), then build:
+
+```bash
+chmod +x build_linux.sh
+./build_linux.sh
+# Or via Make:
+make
+```
+
+Output binary: `build/neb-tess-miner`.
+
+To compile for a single architecture (faster build), override `ARCH_FLAGS`:
+
+```bash
+ARCH_FLAGS="-gencode arch=compute_89,code=sm_89" ./build_linux.sh
+```
+
+### Windows 10 / 11 (x64)
+
+Open **x64 Native Tools Command Prompt for VS 2022** with CUDA 12.x installed (`CUDA_PATH` set or installed in default `C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.*`):
+
+```bat
+build_win.bat
+```
+
+Output binary: `build\neb-tess-miner.exe`.
+
+---
+
+## Pool Compatibility Note
+
+- **NEB Solver (`--pool`):** Requires **`neb-pool/1`** TLS JSON-object Stratum with `mining.set_model` and `mining.notify` `slot` / `weights_hash` fields — use **InnovLab** endpoints:
+  - `fast-hk1.innovlab.cc:4370`
+  - `hk.innovlab.cc:4370`
+  - `neb.innovlab.cc:4370`
+  Classic Stratum v1 pools (such as HeroMiners NEB) use array-style `mining.subscribe` responses and are **not** compatible with `neb-pool/1`.
+- **Pearl Companion (`--pearl-cmd`):** Runs any external Pearl miner (`PeakMiner`, `pqminer`, etc.) and works with any Pearl pool (HeroMiners, Kryptex, etc.).
+
+---
+
+## Usage
+
+### Single GPU
+
+```bash
+./build/neb-tess-miner \
+  --dataset Cache/neb-datasets.bin \
+  --pool fast-hk1.innovlab.cc:4370 \
+  --pool hk.innovlab.cc:4370 \
+  --pool neb.innovlab.cc:4370 \
+  --wallet <YOUR_NEB_WALLET>.rig01 \
+  --password x \
+  --gpu 0 \
+  --mode fused \
+  --pearl-cmd "./miners/peakminer -c pearl -o stratum+ssl://sg.pearl.herominers.com:1120 -u <YOUR_PRL_WALLET>.rig01 -i 15 --no-color --no-tips -a 12001"
+```
+
+Helper launcher scripts are provided in [`scripts/start-dual-v3.sh`](scripts/start-dual-v3.sh) and [`scripts/start-dual-v3.bat`](scripts/start-dual-v3.bat).
+
+### Multi-GPU Rigs (1:1 Paired Processes)
+
+Because each `neb-tess-miner` process drives one GPU and suspends/resumes its child Pearl process during NEB Slot 1 bursts, run **one `neb-tess-miner` instance per GPU** paired with **one single-GPU Pearl process** on a distinct `--api-port`:
+
+- Set `CUDA_DEVICE_ORDER=PCI_BUS_ID` so `--gpu 0`, `1`, `2`, ... maps identically between `neb-tess-miner` and your Pearl companion.
+- Give each GPU a distinct Pearl API port (`12001`, `12002`, ...) and NEB worker suffix (`.gpu0`, `.gpu1`, ...).
+- Keeping per-GPU pairs isolated ensures that a Slot 1 burst on one card never pauses Pearl mining on the other GPUs.
+
+### Common Flags
+
 - `--dataset <path>`: Path to `neb-datasets.bin` (default `Cache/neb-datasets.bin`)
-- `--pool <host:port>`: NEB Stratum endpoint (repeat for multi-endpoint TLS failover)
+- `--pool <host:port>`: NEB TLS `neb-pool/1` endpoint (repeat for multi-endpoint failover)
 - `--wallet <addr.worker>`: NEB payout address and worker name
 - `--password <pass>`: Pool password (default `x`)
 - `--gpu <id>`: NVIDIA GPU device index (default `0`)
 - `--mode <fused|decoupled>`: Solver kernel mode (default `fused`)
-- `--pearl-cmd <cmd>`: Shell/process command for the Pearl dual-mining companion
+- `--threads <n>`: CPU threads used for `--bench` parity check (default `32`)
+- `--batch <nonces>`: Batch size per async launch (default `67108864`)
+- `--pearl-cmd <cmd>`: Child Pearl miner command managed during Slot 0 / Slot 1 transitions
+- `--bench <models.json>`: Run CPU-vs-GPU-Direct parity test, self-test, and sustained micro-benchmark
+- `--version` / `-V`: Print miner version
+
+---
 
 ## HiveOS Custom Miner Setup
 
-The HiveOS package (`NEB-Pearl-Dual-V3.0-HiveOS.tar.gz`) contains `h-manifest.conf`, `h-config.sh`, `h-run.sh`, and `h-stats.sh`:
+The `hiveos/` directory contains `h-manifest.conf`, `h-config.sh`, `h-run.sh`, and `h-stats.sh`:
 
 - **Miner Name:** `neb_tess_dual_v3`
-- **Installation URL:** Point HiveOS Custom Miner to `NEB-Pearl-Dual-V3.0-HiveOS.tar.gz` (place `Cache/neb-datasets.bin` and your chosen Pearl binary on the rig, or adjust paths in Extra Config).
-- **Wallet and Worker Template:** `%WAL%.%WORKER_NAME%`
-- **Pool URL:** `fast-hk1.innovlab.cc:4370,hk.innovlab.cc:4370,neb.innovlab.cc:4370` (comma or newline separated)
-- **Extra Config Arguments Example:**
+- **Pool URL:** `fast-hk1.innovlab.cc:4370,hk.innovlab.cc:4370,neb.innovlab.cc:4370`
+- **Dataset:** Place `neb-datasets.bin` at `/hive/miners/custom/neb_tess_dual_v3/Cache/neb-datasets.bin` (or override with `--dataset`).
 
-```text
---mode fused --dataset /hive/miners/custom/neb_tess_dual_v3/Cache/neb-datasets.bin --pearl-cmd "/hive/miners/custom/neb_tess_dual_v3/miners/peakminer -c pearl -o stratum+ssl://prl-hk.kryptex.network:8048 -u <YOUR_PRL_WALLET>.%WORKER_NAME% -i 15 --no-color --no-tips -a 12001"
-```
+---
 
-## Reference Benchmarks (Verified Gate 7/8 Silicon)
+## Reference Benchmarks (NEB Slot 1 TESS)
 
-| GPU | Architecture | Active NEB TESS Eff. | Pearl Companion Status |
+| GPU | Architecture | Active NEB TESS Eff. | Notes |
 | --- | --- | --- | --- |
-| RTX 5070 Ti | `sm_120` | `3,889.4 MH/s` (`9,962.2 MH/s` scan, Win64) | Dual Pause/Resume verified (`16/16` live shares) |
-| RTX 3080 (280W) | `sm_86` | `3,205.5 MH/s` (`8,210.5 MH/s` scan, Linux x64) | PeakMiner v2.22.2 Dual verified (`70.0 TH/s`) |
-| RTX 40-series | `sm_89` | Supported (`sm_89` SASS-only cubin sealed, 0 spills) | Dual Pause/Resume |
-| RTX 20-series | `sm_75` | Supported (`sm_75` SASS-only cubin sealed, 0 spills) | Dual Pause/Resume |
-
-## Troubleshooting
-
-- **Missing binary or dataset:** Verify `neb-tess-miner` (`chmod +x` on Linux) / `neb-tess-miner.exe` and `Cache/neb-datasets.bin` exist at the configured paths.
-- **Integrity exit code `77`:** Re-download the official archive and verify `SHA256SUMS.txt`; any binary modification invalidates the Ed25519 self-seal.
-- **HiveOS `0 kH/s` on startup:** HiveOS `h-stats.sh` parses the `[BURST]` TESS summary lines emitted when Slot 1 blocks complete; while NEB is waiting on Slot 0, the Pearl companion mines continuously.
+| RTX 5070 Ti | `sm_120` | `~3,889 MH/s` eff. (`~9,962 MH/s` scan) | Win64 Dual verified |
+| RTX 3080 (280W) | `sm_86` | `~3,205 MH/s` eff. (`~8,210 MH/s` scan) | Linux x64 Dual verified |
+| RTX 40-series | `sm_89` | Supported (`SM89_V30` L2-pinned `D_PAIR`) | Dual Pause/Resume |
+| RTX 20-series | `sm_75` | Supported (`SM75_V30`) | Dual Pause/Resume |
