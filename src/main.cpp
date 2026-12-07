@@ -220,6 +220,7 @@ struct TlsSock {
     SecPkgContext_StreamSizes sizes{};
     std::vector<uint8_t> enc_buf;
     std::vector<uint8_t> dec_buf;
+    uint32_t last_err = 0;
 
     static bool send_raw(SOCKET s, const uint8_t *p, size_t n) {
         size_t off = 0;
@@ -233,16 +234,20 @@ struct TlsSock {
 
     bool connect_tls(void*, const std::string &host, int port, bool &tcp_ok) {
         tcp_ok = false;
+        last_err = 0;
         sock = connect_tcp_win(host, port);
-        if (sock == INVALID_SOCKET) return false;
+        if (sock == INVALID_SOCKET) { last_err = (uint32_t)WSAGetLastError(); return false; }
         tcp_ok = true;
 
         SCHANNEL_CRED sc{};
         sc.dwVersion = SCHANNEL_CRED_VERSION;
         sc.dwFlags = SCH_CRED_NO_DEFAULT_CREDS | SCH_CRED_MANUAL_CRED_VALIDATION | SCH_CRED_IGNORE_NO_REVOCATION_CHECK | SCH_USE_STRONG_CRYPTO;
         TimeStamp ts{};
-        if (AcquireCredentialsHandleA(nullptr, (SEC_CHAR*)UNISP_NAME_A, SECPKG_CRED_OUTBOUND,
-                                      nullptr, &sc, nullptr, nullptr, &cred, &ts) != SEC_E_OK) {
+        SECURITY_STATUS st = AcquireCredentialsHandleA(
+            nullptr, (SEC_CHAR*)UNISP_NAME_A, SECPKG_CRED_OUTBOUND,
+            nullptr, &sc, nullptr, nullptr, &cred, &ts);
+        if (st != SEC_E_OK) {
+            last_err = (uint32_t)st;
             close_tls();
             return false;
         }
@@ -254,10 +259,11 @@ struct TlsSock {
         SecBufferDesc out_d{SECBUFFER_VERSION, 1, &out_b};
         DWORD out_flags = 0;
 
-        SECURITY_STATUS st = InitializeSecurityContextA(
+        st = InitializeSecurityContextA(
             &cred, nullptr, (SEC_CHAR*)host.c_str(), flags, 0, SECURITY_NATIVE_DREP,
             nullptr, 0, &ctx, &out_d, &out_flags, &ts);
         if (st != SEC_I_CONTINUE_NEEDED) {
+            last_err = (uint32_t)st;
             if (out_b.pvBuffer) FreeContextBuffer(out_b.pvBuffer);
             close_tls();
             return false;
@@ -266,7 +272,7 @@ struct TlsSock {
         if (out_b.cbBuffer > 0 && out_b.pvBuffer) {
             bool ok = send_raw(sock, (const uint8_t*)out_b.pvBuffer, out_b.cbBuffer);
             FreeContextBuffer(out_b.pvBuffer);
-            if (!ok) { close_tls(); return false; }
+            if (!ok) { last_err = (uint32_t)WSAGetLastError(); close_tls(); return false; }
         }
 
         enc_buf.clear();
@@ -275,7 +281,7 @@ struct TlsSock {
             if (enc_buf.empty() || st == SEC_E_INCOMPLETE_MESSAGE) {
                 char tmp[16384];
                 int r = recv(sock, tmp, sizeof(tmp), 0);
-                if (r <= 0) { close_tls(); return false; }
+                if (r <= 0) { last_err = (uint32_t)WSAGetLastError(); close_tls(); return false; }
                 enc_buf.insert(enc_buf.end(), (uint8_t*)tmp, (uint8_t*)tmp + r);
             }
             SecBuffer in_b[2] = {
@@ -285,16 +291,21 @@ struct TlsSock {
             SecBufferDesc in_d{SECBUFFER_VERSION, 2, in_b};
             SecBuffer hb_out{0, SECBUFFER_TOKEN, nullptr};
             SecBufferDesc hb_d{SECBUFFER_VERSION, 1, &hb_out};
+            out_flags = 0;
             st = InitializeSecurityContextA(
                 &cred, &ctx, (SEC_CHAR*)host.c_str(), flags, 0, SECURITY_NATIVE_DREP,
                 &in_d, 0, &ctx, &hb_d, &out_flags, &ts);
 
+            if (st == SEC_E_INCOMPLETE_MESSAGE) {
+                if (hb_out.pvBuffer) FreeContextBuffer(hb_out.pvBuffer);
+                continue;
+            }
             if (st == SEC_E_OK || st == SEC_I_CONTINUE_NEEDED ||
                 (FAILED(st) && (out_flags & ISC_RET_EXTENDED_ERROR))) {
                 if (hb_out.cbBuffer > 0 && hb_out.pvBuffer) {
                     bool ok = send_raw(sock, (const uint8_t*)hb_out.pvBuffer, hb_out.cbBuffer);
                     FreeContextBuffer(hb_out.pvBuffer);
-                    if (!ok) { close_tls(); return false; }
+                    if (!ok) { last_err = (uint32_t)WSAGetLastError(); close_tls(); return false; }
                 } else if (hb_out.pvBuffer) {
                     FreeContextBuffer(hb_out.pvBuffer);
                 }
@@ -305,17 +316,22 @@ struct TlsSock {
                 } else {
                     enc_buf.clear();
                 }
-            } else if (st == SEC_E_INCOMPLETE_MESSAGE) {
-                if (hb_out.pvBuffer) FreeContextBuffer(hb_out.pvBuffer);
-                continue;
+                if (FAILED(st)) {
+                    last_err = (uint32_t)st;
+                    close_tls();
+                    return false;
+                }
             } else {
+                last_err = (uint32_t)st;
                 if (hb_out.pvBuffer) FreeContextBuffer(hb_out.pvBuffer);
                 close_tls();
                 return false;
             }
         }
-        if (st != SEC_E_OK) { close_tls(); return false; }
-        if (QueryContextAttributesA(&ctx, SECPKG_ATTR_STREAM_SIZES, &sizes) != SEC_E_OK) {
+        if (st != SEC_E_OK) { last_err = (uint32_t)st; close_tls(); return false; }
+        st = QueryContextAttributesA(&ctx, SECPKG_ATTR_STREAM_SIZES, &sizes);
+        if (st != SEC_E_OK) {
+            last_err = (uint32_t)st;
             close_tls();
             return false;
         }
@@ -445,9 +461,11 @@ static int connect_tcp_posix(const std::string &host, int port) {
 struct TlsSock {
     int fd = -1;
     SSL *ssl = nullptr;
+    uint32_t last_err = 0;
 
     bool connect_tls(void *ssl_ctx_ptr, const std::string &host, int port, bool &tcp_ok) {
         tcp_ok = false;
+        last_err = 0;
         fd = connect_tcp_posix(host, port);
         if (fd < 0) return false;
         tcp_ok = true;
@@ -456,6 +474,7 @@ struct TlsSock {
         SSL_set_tlsext_host_name(ssl, host.c_str());
         SSL_set_fd(ssl, fd);
         if (SSL_connect(ssl) <= 0) {
+            last_err = (uint32_t)ERR_get_error();
             SSL_free(ssl); ssl = nullptr;
             close(fd); fd = -1;
             return false;
@@ -1071,7 +1090,8 @@ int main(int argc, char **argv) {
                     if (!tcp_ok) {
                         fprintf(stderr, "[STRATUM:%d] TCP failed to %s:%d, retrying in 3s...\n", c.idx, c.host.c_str(), c.port);
                     } else {
-                        fprintf(stderr, "[STRATUM:%d] TLS handshake failed to %s:%d\n", c.idx, c.host.c_str(), c.port);
+                        fprintf(stderr, "[STRATUM:%d] TLS handshake failed to %s:%d (err=0x%08X)\n",
+                                c.idx, c.host.c_str(), c.port, c.sock.last_err);
                     }
                     sleep_ms(3000);
                     continue;
