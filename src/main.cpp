@@ -32,6 +32,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <tlhelp32.h>
 #include <security.h>
 #include <schannel.h>
 #else
@@ -58,10 +59,123 @@ static inline void sleep_ms(int ms) {
 
 static std::atomic<bool> g_stop{false};
 static std::atomic<bool> g_pearl_paused{false};
+static int g_pearl_api_port = 0;
+static std::string g_pearl_api_key;
+static bool g_pearl_api_logged = false;
+
+static int parse_http_status(const char *buf, int len) {
+    if (!buf || len < 12) return 0;
+    const char *sp = (const char *)memchr(buf, ' ', (size_t)len);
+    if (!sp) return 0;
+    return atoi(sp + 1);
+}
+
+static int parse_retry_after_secs(const char *buf, int len) {
+    std::string s(buf, (size_t)len);
+    std::string low = s;
+    for (char &c : low) c = (char)tolower((unsigned char)c);
+    size_t pos = low.find("retry-after:");
+    if (pos == std::string::npos) return 1;
+    pos += 12;
+    while (pos < low.size() && (low[pos] == ' ' || low[pos] == '\t')) ++pos;
+    int v = atoi(low.c_str() + pos);
+    if (v < 1) v = 1;
+    if (v > 5) v = 5;
+    return v;
+}
+
+static bool pearl_api_post(const char *path, const std::string &body, bool retry_429) {
+    if (g_pearl_api_port <= 0 || g_pearl_api_key.empty()) return false;
+    const int max_attempts = retry_429 ? 5 : 1;
+    for (int attempt = 0; attempt < max_attempts; ++attempt) {
+#ifdef _WIN32
+        SOCKET fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (fd == INVALID_SOCKET) return false;
+        DWORD to_ms = 1500;
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, (const char *)&to_ms, sizeof(to_ms));
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, (const char *)&to_ms, sizeof(to_ms));
+        auto close_sock = [&]() { closesocket(fd); };
+#else
+        int fd = socket(AF_INET, SOCK_STREAM, 0);
+        if (fd < 0) return false;
+        struct timeval tv{1, 500000};
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+        auto close_sock = [&]() { close(fd); };
+#endif
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons((uint16_t)g_pearl_api_port);
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        if (connect(fd, (sockaddr *)&addr, sizeof(addr)) != 0) {
+            close_sock();
+            if (retry_429 && attempt + 1 < max_attempts) {
+                sleep_ms(300);
+                continue;
+            }
+            return false;
+        }
+
+        std::string req =
+            std::string("POST ") + path + " HTTP/1.1\r\n"
+            "Host: 127.0.0.1\r\n"
+            "X-API-Key: " + g_pearl_api_key + "\r\n"
+            "Content-Type: application/json\r\n"
+            "Content-Length: " + std::to_string(body.size()) + "\r\n"
+            "Connection: close\r\n\r\n" + body;
+
+        size_t sent = 0;
+        bool send_ok = true;
+        while (sent < req.size()) {
+            int n = (int)send(fd, req.data() + sent, (int)(req.size() - sent), 0);
+            if (n <= 0) { send_ok = false; break; }
+            sent += (size_t)n;
+        }
+        if (!send_ok) {
+            close_sock();
+            if (retry_429 && attempt + 1 < max_attempts) {
+                sleep_ms(300);
+                continue;
+            }
+            return false;
+        }
+
+        char resp[1024];
+        int total = 0;
+        while (total < (int)sizeof(resp)) {
+            int n = (int)recv(fd, resp + total, (int)sizeof(resp) - total, 0);
+            if (n <= 0) break;
+            total += n;
+        }
+        close_sock();
+
+        int code = parse_http_status(resp, total);
+        if (code >= 200 && code < 300) {
+            if (!g_pearl_api_logged) {
+                g_pearl_api_logged = true;
+                printf("[ORCH] PeakMiner HTTP API pause/resume active (127.0.0.1:%d)\n", g_pearl_api_port);
+                fflush(stdout);
+            }
+            return true;
+        }
+        if (code == 429 && retry_429 && attempt + 1 < max_attempts) {
+            int wait_s = parse_retry_after_secs(resp, total);
+            sleep_ms(wait_s * 1000 + 150);
+            continue;
+        }
+        fprintf(stderr, "[ORCH] PeakMiner API %s failed (HTTP %d)\n", path, code);
+        fflush(stderr);
+        return false;
+    }
+    return false;
+}
 
 #ifdef _WIN32
 static HANDLE g_pearl_job = nullptr;
 static HANDLE g_pearl_proc = nullptr;
+static DWORD  g_pearl_pid = 0;
+static std::mutex g_pearl_mtx;
+static std::vector<DWORD> g_paused_pids;
 typedef LONG (NTAPI *NtSuspendResumeFn)(HANDLE);
 static NtSuspendResumeFn g_nt_suspend = nullptr;
 static NtSuspendResumeFn g_nt_resume = nullptr;
@@ -71,26 +185,148 @@ static BOOL WINAPI on_win_ctrl(DWORD) {
     return TRUE;
 }
 
-static void pearl_pause() {
-    if (g_pearl_proc && g_nt_suspend && !g_pearl_paused.exchange(true)) {
+// Collect parent + all child/grandchild PIDs via both Job Object and Toolhelp32 snapshot.
+static std::vector<DWORD> pearl_collect_pids() {
+    std::vector<DWORD> pids;
+    const DWORD self_pid = GetCurrentProcessId();
+    auto add_pid = [&](DWORD pid) {
+        if (pid != 0 && pid != self_pid &&
+            std::find(pids.begin(), pids.end(), pid) == pids.end()) {
+            pids.push_back(pid);
+        }
+    };
+
+    if (g_pearl_pid != 0) {
+        add_pid(g_pearl_pid);
+    }
+
+    if (g_pearl_job) {
+        constexpr size_t kMaxJobPids = 128;
+        std::vector<uint8_t> buf(sizeof(JOBOBJECT_BASIC_PROCESS_ID_LIST) +
+                                 kMaxJobPids * sizeof(ULONG_PTR));
+        auto *list = reinterpret_cast<JOBOBJECT_BASIC_PROCESS_ID_LIST *>(buf.data());
+        DWORD ret_len = 0;
+        if (QueryInformationJobObject(g_pearl_job, JobObjectBasicProcessIdList,
+                                      list, static_cast<DWORD>(buf.size()), &ret_len)) {
+            for (DWORD i = 0; i < list->NumberOfProcessIdsInList; ++i) {
+                add_pid(static_cast<DWORD>(list->ProcessIdList[i]));
+            }
+        }
+    }
+
+    if (g_pearl_pid != 0) {
+        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snap != INVALID_HANDLE_VALUE) {
+            std::vector<std::pair<DWORD, DWORD>> procs;
+            PROCESSENTRY32 pe{};
+            pe.dwSize = sizeof(pe);
+            if (Process32First(snap, &pe)) {
+                do {
+                    procs.emplace_back(pe.th32ProcessID, pe.th32ParentProcessID);
+                } while (Process32Next(snap, &pe));
+            }
+            CloseHandle(snap);
+
+            bool added = true;
+            while (added) {
+                added = false;
+                for (const auto &pr : procs) {
+                    if (pr.first == self_pid || pr.first == 0) continue;
+                    if (std::find(pids.begin(), pids.end(), pr.second) != pids.end() &&
+                        std::find(pids.begin(), pids.end(), pr.first) == pids.end()) {
+                        pids.push_back(pr.first);
+                        added = true;
+                    }
+                }
+            }
+        }
+    }
+    return pids;
+}
+
+static void pearl_suspend_pid(DWORD pid) {
+    HANDLE h = OpenProcess(PROCESS_SUSPEND_RESUME, FALSE, pid);
+    if (h) {
+        g_nt_suspend(h);
+        CloseHandle(h);
+    } else if (pid == g_pearl_pid && g_pearl_proc) {
         g_nt_suspend(g_pearl_proc);
     }
 }
 
-static void pearl_resume() {
-    if (g_pearl_proc && g_nt_resume && g_pearl_paused.exchange(false)) {
+static void pearl_resume_pid(DWORD pid) {
+    HANDLE h = OpenProcess(PROCESS_SUSPEND_RESUME, FALSE, pid);
+    if (h) {
+        g_nt_resume(h);
+        CloseHandle(h);
+    } else if (pid == g_pearl_pid && g_pearl_proc) {
         g_nt_resume(g_pearl_proc);
     }
 }
 
+static void pearl_pause() {
+    if (g_pearl_api_port > 0 && !g_pearl_api_key.empty()) {
+        if (!g_pearl_paused.exchange(true)) {
+            pearl_api_post("/control/pause", "{}", false);
+            sleep_ms(60);
+        }
+        return;
+    }
+    std::lock_guard<std::mutex> lk(g_pearl_mtx);
+    if (!g_pearl_proc || !g_nt_suspend || g_pearl_paused.exchange(true)) {
+        return;
+    }
+    g_paused_pids.clear();
+    for (DWORD pid : pearl_collect_pids()) {
+        pearl_suspend_pid(pid);
+        g_paused_pids.push_back(pid);
+    }
+    // Re-scan once in case the supervisor spawned a child concurrently before suspension.
+    for (DWORD pid : pearl_collect_pids()) {
+        if (std::find(g_paused_pids.begin(), g_paused_pids.end(), pid) == g_paused_pids.end()) {
+            pearl_suspend_pid(pid);
+            g_paused_pids.push_back(pid);
+        }
+    }
+    static size_t last_n = 0;
+    if (g_paused_pids.size() != last_n) {
+        last_n = g_paused_pids.size();
+        printf("[ORCH] Paused %zu child process(es) in job\n", g_paused_pids.size());
+        fflush(stdout);
+    }
+}
+
+static void pearl_resume() {
+    if (g_pearl_api_port > 0 && !g_pearl_api_key.empty()) {
+        if (g_pearl_paused.exchange(false)) {
+            pearl_api_post("/control/resume", "{}", true);
+        }
+        return;
+    }
+    std::lock_guard<std::mutex> lk(g_pearl_mtx);
+    if (!g_pearl_proc || !g_nt_resume || !g_pearl_paused.exchange(false)) {
+        return;
+    }
+    for (auto it = g_paused_pids.rbegin(); it != g_paused_pids.rend(); ++it) {
+        pearl_resume_pid(*it);
+    }
+    g_paused_pids.clear();
+}
+
 static void pearl_stop_child() {
+    pearl_resume();
+    std::lock_guard<std::mutex> lk(g_pearl_mtx);
+    if (g_pearl_job) {
+        TerminateJobObject(g_pearl_job, 0);
+    }
     if (g_pearl_proc) {
-        if (g_nt_resume) g_nt_resume(g_pearl_proc);
         TerminateProcess(g_pearl_proc, 0);
         WaitForSingleObject(g_pearl_proc, 2000);
         CloseHandle(g_pearl_proc);
         g_pearl_proc = nullptr;
     }
+    g_pearl_pid = 0;
+    g_paused_pids.clear();
     if (g_pearl_job) {
         CloseHandle(g_pearl_job);
         g_pearl_job = nullptr;
@@ -125,6 +361,7 @@ static bool pearl_spawn(const std::string &cmd) {
     if (g_pearl_job) AssignProcessToJobObject(g_pearl_job, pi.hProcess);
     CloseHandle(pi.hThread);
     g_pearl_proc = pi.hProcess;
+    g_pearl_pid = pi.dwProcessId;
     printf("[ORCH] Spawned child pid=%lu: %s\n", (unsigned long)pi.dwProcessId, cmd.c_str());
     fflush(stdout);
     return true;
@@ -137,12 +374,25 @@ static void on_sig(int) {
 }
 
 static void pearl_pause() {
+    if (g_pearl_api_port > 0 && !g_pearl_api_key.empty()) {
+        if (!g_pearl_paused.exchange(true)) {
+            pearl_api_post("/control/pause", "{}", false);
+            sleep_ms(60);
+        }
+        return;
+    }
     if (g_pearl_pid > 0 && !g_pearl_paused.exchange(true)) {
         kill(-g_pearl_pid, SIGSTOP);
     }
 }
 
 static void pearl_resume() {
+    if (g_pearl_api_port > 0 && !g_pearl_api_key.empty()) {
+        if (g_pearl_paused.exchange(false)) {
+            pearl_api_post("/control/resume", "{}", true);
+        }
+        return;
+    }
     if (g_pearl_pid > 0 && g_pearl_paused.exchange(false)) {
         kill(-g_pearl_pid, SIGCONT);
     }
@@ -1195,7 +1445,7 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--version" || a == "-V") {
-            printf("neb-tess-miner 3.0.2-oss\n");
+            printf("neb-tess-miner 3.0.3-oss\n");
             fflush(stdout);
             return 0;
         }
@@ -1212,6 +1462,14 @@ int main(int argc, char **argv) {
     int kernel_mode = 0;
     uint32_t batch_nonces = 64u * 1024u * 1024u;
 
+    if (const char *env_port = getenv("PEARL_API_PORT")) {
+        int p = atoi(env_port);
+        if (p > 0) g_pearl_api_port = p;
+    }
+    if (const char *env_key = getenv("PEARL_API_KEY")) {
+        g_pearl_api_key = env_key;
+    }
+
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--dataset" && i + 1 < argc) dataset = argv[++i];
@@ -1223,6 +1481,8 @@ int main(int argc, char **argv) {
         else if (a == "--wallet" && i + 1 < argc) wallet_worker = argv[++i];
         else if (a == "--password" && i + 1 < argc) password = argv[++i];
         else if (a == "--pearl-cmd" && i + 1 < argc) pearl_cmd = argv[++i];
+        else if (a == "--pearl-api-port" && i + 1 < argc) g_pearl_api_port = atoi(argv[++i]);
+        else if (a == "--pearl-api-key" && i + 1 < argc) g_pearl_api_key = argv[++i];
         else if (a == "--gpu" && i + 1 < argc) gpu_id = atoi(argv[++i]);
         else if (a == "--threads" && i + 1 < argc) cpu_threads = atoi(argv[++i]);
         else if (a == "--mode" && i + 1 < argc) {
@@ -1238,7 +1498,7 @@ int main(int argc, char **argv) {
     }
 
     if (pools.empty() || wallet_worker.empty()) {
-        fprintf(stderr, "Usage: %s --dataset <neb-datasets.bin> --pool host:port [--pool host2:port2] --wallet addr.worker [--gpu id] [--mode fused|decoupled] [--pearl-cmd '...']\n", argv[0]);
+        fprintf(stderr, "Usage: %s --dataset <neb-datasets.bin> --pool host:port [--pool host2:port2] --wallet addr.worker [--gpu id] [--mode fused|decoupled] [--pearl-cmd '...'] [--pearl-api-port port] [--pearl-api-key key]\n", argv[0]);
         return 1;
     }
 

@@ -131,6 +131,8 @@ Because each `neb-tess-miner` process drives one GPU and suspends/resumes its ch
 - `--threads <n>`: CPU threads used for `--bench` parity check (default `32`)
 - `--batch <nonces>`: Batch size per async launch (default `67108864`)
 - `--pearl-cmd <cmd>`: Child Pearl miner command managed during Slot 0 / Slot 1 transitions
+- `--pearl-api-port <port>`: Optional local loopback HTTP API port for PeakMiner `--api-control pause` (env `PEARL_API_PORT`; sends `POST /control/pause` and `/control/resume` with `429 Retry-After` handling, avoiding raw `SIGSTOP` on WSL2 `/dev/dxg`)
+- `--pearl-api-key <secret>`: API key sent in `X-API-Key` header when `--pearl-api-port` is enabled (env `PEARL_API_KEY`)
 - `--bench <models.json>`: Run CPU-vs-GPU-Direct parity test, self-test, and sustained micro-benchmark
 - `--version` / `-V`: Print miner version
 
