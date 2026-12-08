@@ -615,6 +615,118 @@ static bool json_get_str_array(const std::string &j, const char *key, std::vecto
     return true;
 }
 
+static bool base64_decode(const std::string &in, std::vector<uint8_t> &out) {
+    out.clear();
+    uint32_t val = 0;
+    int valb = -8;
+    for (unsigned char c : in) {
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') continue;
+        if (c == '=') break;
+        int d = -1;
+        if (c >= 'A' && c <= 'Z') d = c - 'A';
+        else if (c >= 'a' && c <= 'z') d = 26 + (c - 'a');
+        else if (c >= '0' && c <= '9') d = 52 + (c - '0');
+        else if (c == '+') d = 62;
+        else if (c == '/') d = 63;
+        else return false;
+        val = (val << 6) + (uint32_t)d;
+        valb += 6;
+        if (valb >= 0) {
+            out.push_back((uint8_t)((val >> valb) & 0xFFu));
+            valb -= 8;
+        }
+    }
+    return true;
+}
+
+static void diff_to_target_le(double diff, uint8_t out_le[32]) {
+    if (!(diff > 1.0)) {
+        memset(out_le, 0xFF, 32);
+        return;
+    }
+    uint64_t d = (uint64_t)llround(diff);
+    if (d <= 1ULL) {
+        memset(out_le, 0xFF, 32);
+        return;
+    }
+    uint64_t rem = 0;
+    uint32_t q[8] = {0};
+    for (int i = 7; i >= 0; --i) {
+        uint64_t cur = (rem << 32) | 0xFFFFFFFFULL;
+        q[i] = (uint32_t)(cur / d);
+        rem  = cur % d;
+    }
+    for (int i = 0; i < 8; ++i) put_le32(out_le + i * 4, q[i]);
+}
+
+struct JsonElem {
+    enum Kind { J_STR, J_NUM, J_BOOL, J_ARRAY } kind = J_STR;
+    std::string str;
+    std::vector<std::string> arr;
+};
+
+static bool json_parse_top_array(const std::string &j, size_t open_bracket, std::vector<JsonElem> &out) {
+    out.clear();
+    if (open_bracket >= j.size() || j[open_bracket] != '[') return false;
+    size_t p = open_bracket + 1;
+    auto skip_ws = [&]() {
+        while (p < j.size() && (j[p] == ' ' || j[p] == '\t' || j[p] == '\r' || j[p] == '\n')) p++;
+    };
+    while (p < j.size()) {
+        skip_ws();
+        if (p >= j.size()) return false;
+        if (j[p] == ']') return true;
+        JsonElem el;
+        if (j[p] == '"') {
+            el.kind = JsonElem::J_STR;
+            p++;
+            size_t e = j.find('"', p);
+            if (e == std::string::npos) return false;
+            el.str = j.substr(p, e - p);
+            p = e + 1;
+        } else if (j[p] == '[') {
+            el.kind = JsonElem::J_ARRAY;
+            int depth = 1;
+            size_t start = p + 1;
+            p++;
+            bool in_s = false;
+            while (p < j.size() && depth > 0) {
+                if (j[p] == '"') in_s = !in_s;
+                else if (!in_s) {
+                    if (j[p] == '[') depth++;
+                    else if (j[p] == ']') depth--;
+                }
+                p++;
+            }
+            if (depth != 0) return false;
+            size_t end = p - 1;
+            size_t q = start;
+            while (q < end) {
+                size_t q1 = j.find('"', q);
+                if (q1 == std::string::npos || q1 >= end) break;
+                size_t q2 = j.find('"', q1 + 1);
+                if (q2 == std::string::npos || q2 >= end) break;
+                el.arr.push_back(j.substr(q1 + 1, q2 - q1 - 1));
+                q = q2 + 1;
+            }
+        } else if (j[p] == 't' || j[p] == 'f') {
+            el.kind = JsonElem::J_BOOL;
+            size_t start = p;
+            while (p < j.size() && j[p] != ',' && j[p] != ']' && j[p] != ' ') p++;
+            el.str = j.substr(start, p - start);
+        } else {
+            el.kind = JsonElem::J_NUM;
+            size_t start = p;
+            while (p < j.size() && j[p] != ',' && j[p] != ']' && j[p] != ' ') p++;
+            el.str = j.substr(start, p - start);
+        }
+        out.push_back(std::move(el));
+        skip_ws();
+        if (p < j.size() && j[p] == ',') p++;
+    }
+    return false;
+}
+
 // ============================================================================
 // NEB Header builder
 // ============================================================================
@@ -693,8 +805,11 @@ static void build_neb_header80(
 // ============================================================================
 // Multi-Endpoint Simultaneous Stratum State
 // ============================================================================
+enum class StratumProto { UNKNOWN = 0, INNOVLAB, STRATUM_V1 };
+
 struct PoolConn {
     int idx = 0;
+    StratumProto proto = StratumProto::UNKNOWN;
     std::string host;
     int port = 4370;
 
@@ -750,11 +865,27 @@ static void handle_stratum_line(SharedState &st, PoolConn &c, const std::string 
                 if (json_get_str(line, "extranonce1", ex1_hex)) {
                     json_get_u64(line, "extranonce2_size", ex2_sz);
                     std::lock_guard<std::mutex> lk(st.job_mu);
+                    c.proto = StratumProto::INNOVLAB;
                     c.ex1 = hex_to_vec(ex1_hex);
                     c.ex2_size = (uint32_t)ex2_sz;
                     printf("[STRATUM:%d %s] Subscribed: ex1=%s ex2_size=%u\n",
                            c.idx, c.host.c_str(), ex1_hex.c_str(), c.ex2_size);
                     fflush(stdout);
+                } else {
+                    size_t rp = line.find("\"result\"");
+                    size_t br = (rp != std::string::npos) ? line.find('[', rp) : std::string::npos;
+                    std::vector<JsonElem> res;
+                    if (br != std::string::npos && json_parse_top_array(line, br, res) && res.size() >= 3 && res[1].kind == JsonElem::J_STR) {
+                        ex1_hex = res[1].str;
+                        ex2_sz = strtoull(res[2].str.c_str(), nullptr, 10);
+                        std::lock_guard<std::mutex> lk(st.job_mu);
+                        c.proto = StratumProto::STRATUM_V1;
+                        c.ex1 = hex_to_vec(ex1_hex);
+                        c.ex2_size = (uint32_t)ex2_sz;
+                        printf("[STRATUM:%d %s] Subscribed (StratumV1): ex1=%s ex2_size=%u\n",
+                               c.idx, c.host.c_str(), ex1_hex.c_str(), c.ex2_size);
+                        fflush(stdout);
+                    }
                 }
             } else if (id == 2) {
                 printf("[STRATUM:%d %s] Authorize: %s\n", c.idx, c.host.c_str(), line.c_str());
@@ -799,26 +930,63 @@ static void handle_stratum_line(SharedState &st, PoolConn &c, const std::string 
                 }
             }
         }
+    } else if (method == "mining.set_difficulty") {
+        size_t p = line.find("\"params\"");
+        size_t br = (p != std::string::npos) ? line.find('[', p) : std::string::npos;
+        std::vector<JsonElem> params;
+        if (br != std::string::npos && json_parse_top_array(line, br, params) && !params.empty()) {
+            double diff = strtod(params[0].str.c_str(), nullptr);
+            if (diff > 0.0) {
+                uint8_t tgt[32];
+                diff_to_target_le(diff, tgt);
+                double dgh = diff / 1e9;
+                std::lock_guard<std::mutex> lk(st.job_mu);
+                memcpy(c.pool_target_le, tgt, 32);
+                c.has_pool_target = true;
+                c.pool_diff_gh = dgh;
+                printf("[STRATUM:%d %s] set_difficulty diff=%.3fG\n", c.idx, c.host.c_str(), dgh);
+                fflush(stdout);
+                if (st.cur_job.slot == 1 && st.cur_job.conn_idx == c.idx) {
+                    memcpy(st.cur_job.target_le, tgt, 32);
+                    st.cur_job.diff_gh = dgh;
+                    st.cur_job.gen = ++st.job_gen;
+                }
+            }
+        }
     } else if (method == "mining.set_model") {
         size_t p = line.find("\"params\"");
         if (p == std::string::npos) return;
         p = line.find('[', p);
         if (p == std::string::npos) return;
-        p++;
-        while (p < line.size() && (line[p] == ' ' || line[p] == '\t')) p++;
-        int slot = atoi(line.c_str() + p);
-        if (slot != 1) return;
+        size_t q_start = p + 1;
+        while (q_start < line.size() && (line[q_start] == ' ' || line[q_start] == '\t')) q_start++;
+        if (q_start >= line.size()) return;
 
-        size_t q1 = line.find('"', p);
-        size_t q2 = (q1 != std::string::npos) ? line.find('"', q1 + 1) : std::string::npos;
-        size_t q3 = (q2 != std::string::npos) ? line.find('"', q2 + 1) : std::string::npos;
-        size_t q4 = (q3 != std::string::npos) ? line.find('"', q3 + 1) : std::string::npos;
-        if (q4 == std::string::npos) return;
-
-        std::string wh_hex = line.substr(q1 + 1, q2 - q1 - 1);
-        std::string w_hex  = line.substr(q3 + 1, q4 - q3 - 1);
         uint8_t wh[32], packed[13000];
-        if (!hex_to_bytes(wh_hex, wh, 32) || !hex_to_bytes(w_hex, packed, 13000)) return;
+        std::string wh_hex;
+        if (line[q_start] == '"') {
+            // HeroMiners StratumV1: ["wh_hex", slot, "weights_base64"]
+            std::vector<JsonElem> params;
+            if (!json_parse_top_array(line, p, params) || params.size() < 3) return;
+            int slot = atoi(params[1].str.c_str());
+            if (slot != 1) return;
+            wh_hex = params[0].str;
+            std::vector<uint8_t> raw;
+            if (!hex_to_bytes(wh_hex, wh, 32) || !base64_decode(params[2].str, raw) || raw.size() != 13000) return;
+            memcpy(packed, raw.data(), 13000);
+        } else {
+            // InnovLab: [slot, "wh_hex", "weights_hex"]
+            int slot = atoi(line.c_str() + q_start);
+            if (slot != 1) return;
+            size_t q1 = line.find('"', q_start);
+            size_t q2 = (q1 != std::string::npos) ? line.find('"', q1 + 1) : std::string::npos;
+            size_t q3 = (q2 != std::string::npos) ? line.find('"', q2 + 1) : std::string::npos;
+            size_t q4 = (q3 != std::string::npos) ? line.find('"', q3 + 1) : std::string::npos;
+            if (q4 == std::string::npos) return;
+            wh_hex = line.substr(q1 + 1, q2 - q1 - 1);
+            std::string w_hex = line.substr(q3 + 1, q4 - q3 - 1);
+            if (!hex_to_bytes(wh_hex, wh, 32) || !hex_to_bytes(w_hex, packed, 13000)) return;
+        }
 
         bool is_new = false;
         {
@@ -839,21 +1007,49 @@ static void handle_stratum_line(SharedState &st, PoolConn &c, const std::string 
         uint64_t slot_u = 0, height = 0, ver = 1, tstart = 0, twind = 3600, bits = 0, txcnt = 1, exp = 0;
         std::string jid, parent_h, shroot_h, wh_h, cb_pre_h, cb_suf_h, shtgt_h;
         std::vector<std::string> branch_h;
-        if (!json_get_str(line, "job_id", jid) || !json_get_u64(line, "slot", slot_u)) return;
-        json_get_u64(line, "height", height);
-        json_get_u64(line, "version", ver);
-        json_get_u64(line, "time_start", tstart);
-        json_get_u64(line, "time_window", twind);
-        json_get_u64(line, "bits", bits);
-        json_get_u64(line, "tx_count", txcnt);
-        json_get_u64(line, "expiry", exp);
-        json_get_str(line, "parent", parent_h);
-        json_get_str(line, "shares_root", shroot_h);
-        json_get_str(line, "weights_hash", wh_h);
-        json_get_str(line, "coinbase_prefix", cb_pre_h);
-        json_get_str(line, "coinbase_suffix", cb_suf_h);
-        json_get_str(line, "share_target", shtgt_h);
-        json_get_str_array(line, "branch", branch_h);
+
+        size_t p = line.find("\"params\"");
+        size_t br = (p != std::string::npos) ? line.find('[', p) : std::string::npos;
+        size_t first = (br != std::string::npos) ? br + 1 : std::string::npos;
+        while (first != std::string::npos && first < line.size() && (line[first] == ' ' || line[first] == '\t')) first++;
+        if (first == std::string::npos || first >= line.size()) return;
+
+        if (line[first] == '{') {
+            if (!json_get_str(line, "job_id", jid) || !json_get_u64(line, "slot", slot_u)) return;
+            json_get_u64(line, "height", height);
+            json_get_u64(line, "version", ver);
+            json_get_u64(line, "time_start", tstart);
+            json_get_u64(line, "time_window", twind);
+            json_get_u64(line, "bits", bits);
+            json_get_u64(line, "tx_count", txcnt);
+            json_get_u64(line, "expiry", exp);
+            json_get_str(line, "parent", parent_h);
+            json_get_str(line, "shares_root", shroot_h);
+            json_get_str(line, "weights_hash", wh_h);
+            json_get_str(line, "coinbase_prefix", cb_pre_h);
+            json_get_str(line, "coinbase_suffix", cb_suf_h);
+            json_get_str(line, "share_target", shtgt_h);
+            json_get_str_array(line, "branch", branch_h);
+        } else {
+            // HeroMiners StratumV1 15-element params array
+            std::vector<JsonElem> arr;
+            if (!json_parse_top_array(line, br, arr) || arr.size() < 15) return;
+            jid      = arr[0].str;
+            parent_h = arr[1].str;
+            cb_pre_h = arr[2].str;
+            cb_suf_h = arr[3].str;
+            branch_h = std::move(arr[4].arr);
+            ver      = strtoull(arr[5].str.c_str(), nullptr, 16);
+            bits     = strtoull(arr[6].str.c_str(), nullptr, 16);
+            tstart   = strtoull(arr[7].str.c_str(), nullptr, 16);
+            height   = strtoull(arr[9].str.c_str(), nullptr, 10);
+            wh_h     = arr[10].str;
+            slot_u   = strtoull(arr[11].str.c_str(), nullptr, 10);
+            txcnt    = strtoull(arr[12].str.c_str(), nullptr, 16);
+            shroot_h = arr[13].str;
+            exp      = strtoull(arr[14].str.c_str(), nullptr, 16);
+            twind    = (exp > tstart) ? (exp - tstart) : 60ull;
+        }
 
         int slot = (int)slot_u;
         uint32_t h32 = (uint32_t)height;
@@ -999,7 +1195,7 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--version" || a == "-V") {
-            printf("neb-tess-miner 3.0.0-oss\n");
+            printf("neb-tess-miner 3.0.2-oss\n");
             fflush(stdout);
             return 0;
         }
@@ -1178,10 +1374,17 @@ int main(int argc, char **argv) {
                 st.shares_submitted++;
                 std::string ex2_hex = bytes_to_hex(item.ex2.data(), item.ex2.size());
                 char sub[512];
-                snprintf(sub, sizeof(sub),
-                         "{\"id\":%llu,\"method\":\"mining.submit\",\"params\":[\"%s\",\"%s\",\"%s\",%u,%u]}",
-                         (unsigned long long)rid, st.wallet_worker.c_str(),
-                         item.job_id.c_str(), ex2_hex.c_str(), item.ntime, item.hit_nonce);
+                if (st.conns[item.conn_idx]->proto == StratumProto::STRATUM_V1) {
+                    snprintf(sub, sizeof(sub),
+                             "{\"id\":%llu,\"method\":\"mining.submit\",\"params\":[\"%s\",\"%s\",\"%s\",\"%08x\",\"%08x\"]}",
+                             (unsigned long long)rid, st.wallet_worker.c_str(),
+                             item.job_id.c_str(), ex2_hex.c_str(), item.ntime, item.hit_nonce);
+                } else {
+                    snprintf(sub, sizeof(sub),
+                             "{\"id\":%llu,\"method\":\"mining.submit\",\"params\":[\"%s\",\"%s\",\"%s\",%u,%u]}",
+                             (unsigned long long)rid, st.wallet_worker.c_str(),
+                             item.job_id.c_str(), ex2_hex.c_str(), item.ntime, item.hit_nonce);
+                }
                 conn_send(*st.conns[item.conn_idx], sub);
                 printf("[SHARE:%d] Submitted VERIFIED share h=%u job=%s diff=%.2fG nonce=%u\n",
                        item.conn_idx, item.height, item.job_id.c_str(), item.diff_gh, item.hit_nonce);
@@ -1299,7 +1502,7 @@ int main(int argc, char **argv) {
 
             while (!g_stop.load() && st.job_gen.load() == active_gen) {
                 if (kernel_mode == 1) {
-                    if (next_nonce >= 0x100000000ull) break;
+                    if (next_nonce + batch_nonces > 0x100000000ull) break;
                     uint64_t eval_k2 = 0;
                     uint64_t sc = tess_mine_batch(eng, (uint32_t)next_nonce, batch_nonces, 1, hits, &eval_k2);
                     next_nonce += sc;
@@ -1311,7 +1514,7 @@ int main(int argc, char **argv) {
 
                 int nxt = cur ^ 1;
                 bool launched_next = false;
-                if (next_nonce < 0x100000000ull) {
+                if (next_nonce + slot_scanned[cur] <= 0x100000000ull) {
                     slot_scanned[nxt] = tess_launch_batch_async(eng, nxt, (uint32_t)next_nonce, batch_nonces);
                     in_flight[nxt] = true;
                     next_nonce += slot_scanned[nxt];

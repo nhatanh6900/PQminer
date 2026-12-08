@@ -75,13 +75,20 @@ Output binary: `build\neb-tess-miner.exe`.
 
 ---
 
-## Pool Compatibility Note
+## Pool Compatibility
 
-- **NEB Solver (`--pool`):** Requires **`neb-pool/1`** TLS JSON-object Stratum with `mining.set_model` and `mining.notify` `slot` / `weights_hash` fields — use **InnovLab** endpoints:
+Both **HeroMiners NEB** (Stratum v1, 1% fee, 1 NEB min payout) and **InnovLab** (`neb-pool/1`, 1% PPLNS / 3% PPS, 2 NEB min payout) are auto-detected over TLS:
+
+- **HeroMiners NEB (`--pool`, 1% fee):**
+  - `sg.neb.herominers.com:1120`
+  - `hk.neb.herominers.com:1120`
+  - `jp.neb.herominers.com:1120`
+  - `de.neb.herominers.com:1120`
+  - `us.neb.herominers.com:1120`
+- **InnovLab NEB (`--pool`):**
   - `fast-hk1.innovlab.cc:4370`
   - `hk.innovlab.cc:4370`
   - `neb.innovlab.cc:4370`
-  Classic Stratum v1 pools (such as HeroMiners NEB) use array-style `mining.subscribe` responses and are **not** compatible with `neb-pool/1`.
 - **Pearl Companion (`--pearl-cmd`):** Runs any external Pearl miner (`PeakMiner`, `pqminer`, etc.) and works with any Pearl pool (HeroMiners, Kryptex, etc.).
 
 ---
