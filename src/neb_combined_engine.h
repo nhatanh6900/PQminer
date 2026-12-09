@@ -17,7 +17,8 @@ enum CombinedStrategy : int {
     COMB_CROSS_L      = 8, // Cross-L Hybrid:      (K0<=4 && K1<=2) || (K0<=2 && K1<=4), zero double-eval
     COMB_HYBRID_K2_K4 = 9, // Swapped Hybrid:      K0<=2 (L2 D_PAIR0) + K1<=4 (L2-resident Slot-1 warp-dp4a)
     COMB_LUT_K2_K3    = 10,// Fused/LUT Triple:    K0<=2 (D_PAIR0) + K1<=3 (D_TRIPLE1 for c2<R1), zero dp4a
-    COMB_HYBRID_K3_K3 = 11 // Triple-Hybrid:       K0<=3 (D_PAIR0 + L2 eval0_q3) + K1<=3 (D_TRIPLE1 for c2<R1)
+    COMB_HYBRID_K3_K3 = 11,// Triple-Hybrid:       K0<=3 (D_PAIR0 + L2 eval0_q3) + K1<=3 (D_TRIPLE1 for c2<R1)
+    COMB_IE3_M0_LUT3  = 12 // 1-Thr Zero-L4 IE:    K0<=2 LUT + k0==3 (m_all3==0 1-thr CL6) + K1<=3 (D_TRIPLE1)
 };
 
 const char *comb_strategy_name(CombinedStrategy s);

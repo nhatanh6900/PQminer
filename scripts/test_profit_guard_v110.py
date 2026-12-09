@@ -177,10 +177,10 @@ class TestBreakevenMath(unittest.TestCase):
             self.assertGreater(d_be_hop, 0.0, msg=name)
             results_pqhop[name] = d_be_hop
 
-        # Verify calibrated P11 lut23 reference anchors (>=8GB vs 6GB 2060 P10 fallback)
-        self.assertEqual(pg.GPU_PROFILES["5070ti"].neb_mh, 850.0)
+        # Verify calibrated P12B reference anchors (>=8GB vs 6GB 2060 P10 fallback)
+        self.assertEqual(pg.GPU_PROFILES["5070ti"].neb_mh, 875.0)
         self.assertEqual(pg.GPU_PROFILES["5070ti"].pqhop_th, 192.4)
-        self.assertEqual(pg.GPU_PROFILES["2070s"].neb_mh, 278.7)
+        self.assertEqual(pg.GPU_PROFILES["2070s"].neb_mh, 279.7)
         self.assertEqual(pg.GPU_PROFILES["2060"].neb_mh, 36.8)
         self.assertEqual(pg.GPU_PROFILES["3080ti"].neb_mh, 554.6)
         self.assertEqual(pg.GPU_PROFILES["3080ti"].pqhop_th, 92.6)

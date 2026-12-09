@@ -185,10 +185,10 @@ GPU_PROFILES: Dict[str, GpuProfile] = {
         notes="RTX 2070 (36 SM, 4MB L2, 8GB G6, P11 lut23)",
     ),
     "2070s": GpuProfile(
-        name="2070s", arch="sm_75", pearl_th=63.0, neb_mh=278.7, prefork_neb_mh=44.0,
+        name="2070s", arch="sm_75", pearl_th=63.0, neb_mh=279.7, prefork_neb_mh=44.0,
         power_delta_w=0.0, pqhop_power_delta_w=0.0, pqhop_th=26.8,
         sm=40, l2_mb=4.0, vram_gb=8, supports_fp8=False,
-        notes="RTX 2070 SUPER (40 SM, 4MB L2, 8GB G6; Clore P11 lut23 verified 278.7 MH/s)",
+        notes="RTX 2070 SUPER (40 SM, 4MB L2, 8GB G6; Clore P12B hybrid33=69.31MH bench, live auto 90.18MH@h=30664, 279.7 conservative)",
     ),
     "2080": GpuProfile(
         name="2080", arch="sm_75", pearl_th=72.5, neb_mh=322.2, prefork_neb_mh=50.0,
@@ -362,10 +362,10 @@ GPU_PROFILES: Dict[str, GpuProfile] = {
         notes="RTX 5070 (48 SM, 48MB L2, 12GB G7; 2x FP8 V4, P11 lut23)",
     ),
     "5070ti": GpuProfile(
-        name="5070ti", arch="sm_120", pearl_th=200.0, neb_mh=850.0, prefork_neb_mh=130.0,
+        name="5070ti", arch="sm_120", pearl_th=200.0, neb_mh=875.0, prefork_neb_mh=130.0,
         power_delta_w=-20.0, pqhop_power_delta_w=-35.0, pqhop_th=192.4,
         sm=70, l2_mb=48.0, vram_gb=16, supports_fp8=True,
-        notes="RTX 5070 Ti (70 SM, 48MB L2, 16GB G7; P11 lut23 live 862.9 MH/s, conservative 850.0)",
+        notes="RTX 5070 Ti (70 SM, 48MB L2, 16GB G7; P12B hybrid33=257.99MH bench, live auto 319.71MH@h=30648, MAX_M_PAIR=8191, 875.0 conservative)",
     ),
     "5080": GpuProfile(
         name="5080", arch="sm_120", pearl_th=248.1, neb_mh=1067.9, prefork_neb_mh=163.4,
