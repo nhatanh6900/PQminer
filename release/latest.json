@@ -1,57 +1,74 @@
 {
     "schema":  "pqminer.release.v1",
-    "tag":  "v3.6.1-p10-all",
-    "title":  "PQminer Phase 10 + pqhop-v4c v3.6.1-p10-all (Win64/Linux/HiveOS Hotfix)",
-    "code_commit":  "a29ac1dcdcb064ae46bfc1bfe4d665f83a25c7351b82f4c6f209437d70105fd8",
-    "published_at":  "2026-12-09T15:13:38Z",
+    "tag":  "v4.0.0-p11-all",
+    "title":  "PQminer v4.0.0-p11-all — Phase 11 COMB_LUT23 + HYBRID33 (862.9 MH/s 5070 Ti, 278.7 MH/s 2070S)",
+    "code_commit":  "f3733ebf7d532993d90de551729b88261e325a546b3fc0badc622f2db12a35ee",
+    "published_at":  "2026-12-09T18:05:42Z",
     "fork_height":  30420,
     "default_elec_usd_kwh":  0,
     "gpu_profiles_count":  37,
     "benchmarks":  {
-                       "peakminer_v2225_v110_5070ti_net_mh":  165.34,
-                       "neb_p10_5070ti_crossl_mh":  236.23,
-                       "neb_p10_5070ti_hybrid42_mh":  246.19,
-                       "neb_p10_3080ti_hybrid42_mh":  155.23,
-                       "pqhop_p6c_5070ti_peak_th":  192.39,
-                       "pqhop_v4c_hop_avg_us":  87,
-                       "neb_p10_2080ti_hybrid42_mh":  89.52,
-                       "pqhop_v4c_5070ti_k4096_th":  182.81,
-                       "neb_p10_2080ti_crossl_mh":  87.01,
-                       "pqhop_v4c_5070ti_k16384_th":  183.97,
-                       "neb_p10_3080ti_crossl_mh":  150.11
+                       "p11_rtx5070ti_live":  {
+                                                  "block":  30608,
+                                                  "strategy":  "lut23",
+                                                  "effective_mhs":  862.90,
+                                                  "raw_mhs":  10741.2,
+                                                  "power_w":  269.5,
+                                                  "vram_mib":  6581,
+                                                  "shares_accepted":  18,
+                                                  "shares_rejected":  0,
+                                                  "vs_invminer_pct":  19.8
+                                              },
+                       "p11_rtx2070s_live":  {
+                                                 "block":  30614,
+                                                 "strategy":  "lut23",
+                                                 "effective_mhs":  278.70,
+                                                 "raw_mhs":  3600.1,
+                                                 "power_w":  195.0,
+                                                 "vram_mib":  5438,
+                                                 "shares_accepted":  11,
+                                                 "shares_rejected":  0,
+                                                 "vs_invminer_pct":  7.6
+                                             },
+                       "p11_dense_hybrid33":  {
+                                                  "m0":  5352,
+                                                  "m1":  1346,
+                                                  "rtx5070ti_mhs":  250.491,
+                                                  "rtx2070s_mhs":  69.069
+                                              }
                    },
     "auto_update_cmd":  "curl -fsSL https://raw.githubusercontent.com/nhatanh6900/PQminer/main/scripts/auto_update.sh | bash -s -- --apply --restart",
     "auto_update_cmd_linux":  "curl -fsSL https://raw.githubusercontent.com/nhatanh6900/PQminer/main/scripts/auto_update.sh | bash -s -- --apply --restart",
     "auto_update_cmd_win":  "irm https://raw.githubusercontent.com/nhatanh6900/PQminer/main/scripts/auto_update.ps1 -OutFile auto_update.ps1; powershell -ExecutionPolicy Bypass -File .\\auto_update.ps1 -Apply",
-    "hiveos_custom_url":  "https://github.com/nhatanh6900/PQminer/releases/download/v3.6.1-p10-all/PQminer-Release-v3.6.1-p10-all-HiveOS.tar.gz",
+    "hiveos_custom_url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.0.0-p11-all/PQminer-Release-v4.0.0-p11-all-HiveOS.tar.gz",
     "assets":  {
                    "linux_x64":  {
-                                     "name":  "PQminer-Release-v3.6.1-p10-all-Linux-x64.tar.gz",
-                                     "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v3.6.1-p10-all/PQminer-Release-v3.6.1-p10-all-Linux-x64.tar.gz",
-                                     "sha256":  "7910d223ad20ff76a6bcd0d04ad787ec087aba17a5a0f874d0ce9ff50b5c515c",
-                                     "size":  4976680
+                                     "name":  "PQminer-Release-v4.0.0-p11-all-Linux-x64.tar.gz",
+                                     "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.0.0-p11-all/PQminer-Release-v4.0.0-p11-all-Linux-x64.tar.gz",
+                                     "sha256":  "c46bdab33d36056a6130033403851825e987f8eb37672f95753fc591e13fb22b",
+                                     "size":  6175397
                                  },
                    "hiveos":  {
-                                  "name":  "PQminer-Release-v3.6.1-p10-all-HiveOS.tar.gz",
-                                  "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v3.6.1-p10-all/PQminer-Release-v3.6.1-p10-all-HiveOS.tar.gz",
-                                  "sha256":  "1e35bb80c95b774c5626348d7b712006ed2116c8c4dc1afbf5b4bc9eb93a6f8c",
-                                  "size":  4967813
+                                  "name":  "PQminer-Release-v4.0.0-p11-all-HiveOS.tar.gz",
+                                  "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.0.0-p11-all/PQminer-Release-v4.0.0-p11-all-HiveOS.tar.gz",
+                                  "sha256":  "9d0e7182c4387b40b8094d805903e1af17dfe305692be6612871ffa036bd9ebf",
+                                  "size":  6169949
                               },
                    "source":  {
-                                  "name":  "PQminer-Release-v3.6.1-p10-all-Source.tar.gz",
-                                  "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v3.6.1-p10-all/PQminer-Release-v3.6.1-p10-all-Source.tar.gz",
-                                  "sha256":  "c482457e55264acf9ee120a1f6c0658b7eb06d596ec12b4613bffb81d2d61f59",
-                                  "size":  294292
+                                  "name":  "PQminer-Release-v4.0.0-p11-all-Source.tar.gz",
+                                  "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.0.0-p11-all/PQminer-Release-v4.0.0-p11-all-Source.tar.gz",
+                                  "sha256":  "25353e63b236ea2d5ff450eb1798a5e4645d78f3c7cddac253a8f50deb6c69a9",
+                                  "size":  299538
                               },
                    "sha256sums":  {
                                       "name":  "SHA256SUMS.txt",
-                                      "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v3.6.1-p10-all/SHA256SUMS.txt"
+                                      "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.0.0-p11-all/SHA256SUMS.txt"
                                   },
                    "win64":  {
-                                 "name":  "PQminer-Release-v3.6.1-p10-all-Win64.zip",
-                                 "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v3.6.1-p10-all/PQminer-Release-v3.6.1-p10-all-Win64.zip",
-                                 "sha256":  "2c363c937d94757875588ab029d8a5e2b0aed0f3d37989409a4fc52c93a0d78e",
-                                 "size":  4528305
+                                 "name":  "PQminer-Release-v4.0.0-p11-all-Win64.zip",
+                                 "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.0.0-p11-all/PQminer-Release-v4.0.0-p11-all-Win64.zip",
+                                 "sha256":  "2669488db47d448e0f569580c63f45df5ff743a6963ad7af87c12e0489988f2d",
+                                 "size":  5726725
                              }
                }
 }
