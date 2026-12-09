@@ -59,6 +59,9 @@ uint64_t tess_mine_batch(
 uint64_t tess_launch_batch_async(TessEngine *e, int slot, uint32_t start_nonce, uint32_t count);
 void tess_collect_batch(TessEngine *e, int slot, std::vector<uint32_t> &hits_out, uint64_t *out_eval_k2);
 
+// Zero-copy early abort flag for active batch (0 = run, 1 = abort)
+void tess_set_abort(TessEngine *e, uint32_t v);
+
 // Wait for GPU idle before handing GPU back to Pearl via SIGCONT
 void tess_gpu_sync(TessEngine *e);
 

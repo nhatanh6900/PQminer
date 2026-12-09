@@ -20,3 +20,6 @@ miners/
 *.zip
 *.tar.gz
 live_models.json
+__pycache__/
+*.pyc
+pqminer-v3-hop/build/

@@ -17,6 +17,7 @@
 #include <mutex>
 #include <chrono>
 #include <algorithm>
+#include <atomic>
 
 #include "neb_tess_engine.h"
 #include "neb_ie3_common.h"
@@ -5750,7 +5751,8 @@ __global__ void __launch_bounds__(TPB, MIN_BLKS) k_mine_tess_r45(
     const uint32_t *__restrict__ d_dig,
     uint32_t *__restrict__ d_eval_cnt,
     uint32_t *__restrict__ d_hits,
-    uint32_t max_hits, uint32_t k_one, uint32_t k_mul)
+    uint32_t max_hits, uint32_t k_one, uint32_t k_mul,
+    const volatile uint32_t *d_abort = nullptr)
 {
     extern __shared__ uint4 s_mem16[];
     uint16_t *s_ap1  = reinterpret_cast<uint16_t*>(s_mem16);
@@ -5798,6 +5800,10 @@ __global__ void __launch_bounds__(TPB, MIN_BLKS) k_mine_tess_r45(
     if constexpr (MODE_ILP == 1) {
         uint32_t n_run = start_nonce + tid_global;
         for (int it = 0; it < ITERS; it += 2) {
+            if ((it & 255) == 0 && d_abort) {
+                uint32_t ab = (lane == 0) ? *d_abort : 0u;
+                if (__shfl_sync(0xFFFFFFFFu, ab, 0)) break;
+            }
             const uint32_t n0 = NONCE_INC ? n_run : (start_nonce + tid_global + (uint32_t)it * stride);
             const uint32_t n1 = n0 + stride;
             if constexpr (NONCE_INC) n_run = n1 + stride;
@@ -5813,6 +5819,10 @@ __global__ void __launch_bounds__(TPB, MIN_BLKS) k_mine_tess_r45(
     } else if constexpr (MODE_ILP == 3) {
         uint32_t n_run = start_nonce + tid_global;
         for (int it = 0; it < ITERS; it += 2) {
+            if ((it & 255) == 0 && d_abort) {
+                uint32_t ab = (lane == 0) ? *d_abort : 0u;
+                if (__shfl_sync(0xFFFFFFFFu, ab, 0)) break;
+            }
             const uint32_t n0 = NONCE_INC ? n_run : (start_nonce + tid_global + (uint32_t)it * stride);
             const uint32_t n1 = n0 + stride;
             if constexpr (NONCE_INC) n_run = n1 + stride;
@@ -5828,6 +5838,10 @@ __global__ void __launch_bounds__(TPB, MIN_BLKS) k_mine_tess_r45(
     } else {
         uint32_t n_run = start_nonce + tid_global;
         for (int it = 0; it < ITERS; ++it) {
+            if ((it & 255) == 0 && d_abort) {
+                uint32_t ab = (lane == 0) ? *d_abort : 0u;
+                if (__shfl_sync(0xFFFFFFFFu, ab, 0)) break;
+            }
             const uint32_t n0 = NONCE_INC ? n_run : (start_nonce + tid_global + (uint32_t)it * stride);
             if constexpr (NONCE_INC) n_run += stride;
             uint32_t k0[8];
@@ -6393,9 +6407,12 @@ struct TessEngine {
     uint32_t *d_hits_slot[2] = {nullptr, nullptr};
     uint32_t *h_cnt_slot[2]  = {nullptr, nullptr};
     uint32_t *h_hits_slot[2] = {nullptr, nullptr};
+    uint32_t *h_abort_pinned = nullptr;
+    volatile uint32_t *d_abort = nullptr;
     cudaEvent_t batch_done[2] = {nullptr, nullptr};
     cudaStream_t stream = nullptr;
     size_t l2_pin_cap = 0;
+    size_t l2_max_win = 0;
     bool l2_pinned = false;
     enum ArchProfile { PROF_SM86_SCALAR = 0, PROF_SM89_VEC128 = 1, PROF_SM120_BLK384 = 2 };
     int sm_major = 0;
@@ -6468,17 +6485,25 @@ TessEngine* tess_create(const char *dataset_path, int gpu_id) {
 
     // Initialize CUDA device & pre-allocate ALL VRAM ONCE (zero malloc during mining!)
     CK(cudaSetDevice(gpu_id));
+    if (cudaSetDeviceFlags(cudaDeviceMapHost) != cudaSuccess) cudaGetLastError();
     cudaDeviceProp prop{};
     CK(cudaGetDeviceProperties(&prop, gpu_id));
     if (prop.persistingL2CacheMaxSize > 0) {
         size_t cap = std::min<size_t>((size_t)prop.persistingL2CacheMaxSize, 36ull * 1024ull * 1024ull);
         if (cudaDeviceSetLimit(cudaLimitPersistingL2CacheSize, cap) == cudaSuccess) {
             e->l2_pin_cap = cap;
+            e->l2_max_win = (size_t)prop.accessPolicyMaxWindowSize;
         } else {
             cudaGetLastError();
         }
     }
-    CK(cudaStreamCreate(&e->stream));
+    int low_p = 0, high_p = 0;
+    if (cudaDeviceGetStreamPriorityRange(&low_p, &high_p) == cudaSuccess && high_p != low_p) {
+        CK(cudaStreamCreateWithPriority(&e->stream, cudaStreamNonBlocking, high_p));
+    } else {
+        cudaGetLastError();
+        CK(cudaStreamCreate(&e->stream));
+    }
     CK(cudaMalloc(&e->d_ds_vals,  (size_t)e->N * 784u));
     CK(cudaMalloc(&e->d_ds_labs,  (size_t)e->N));
     CK(cudaMalloc(&e->d_model_w,  26000));
@@ -6502,6 +6527,20 @@ TessEngine* tess_create(const char *dataset_path, int gpu_id) {
     CK(cudaMalloc(&e->d_hits,     (MAX_HITS_TESS + 1u) * sizeof(uint32_t)));
     CK(cudaMallocHost(&e->h_hits_pinned, (MAX_HITS_TESS + 1u) * sizeof(uint32_t)));
     CK(cudaMallocHost(&e->h_cnt_pinned,  sizeof(uint32_t)));
+    if (cudaHostAlloc(&e->h_abort_pinned, sizeof(uint32_t), cudaHostAllocMapped) == cudaSuccess) {
+        *e->h_abort_pinned = 0u;
+        uint32_t *dev_ab = nullptr;
+        if (cudaHostGetDevicePointer(&dev_ab, e->h_abort_pinned, 0) == cudaSuccess) {
+            e->d_abort = dev_ab;
+        } else {
+            cudaGetLastError();
+            cudaFreeHost(e->h_abort_pinned);
+            e->h_abort_pinned = nullptr;
+        }
+    } else {
+        cudaGetLastError();
+        e->h_abort_pinned = nullptr;
+    }
     for (int s = 0; s < 2; ++s) {
         CK(cudaMalloc(&e->d_eval_slot[s], sizeof(uint32_t)));
         CK(cudaMalloc(&e->d_hits_slot[s], (MAX_HITS_TESS + 1u) * sizeof(uint32_t)));
@@ -6616,6 +6655,7 @@ void tess_destroy(TessEngine *e) {
     cudaFree(e->d_cl6m); cudaFree(e->d_cl6g);
     cudaFree(e->d_q2); cudaFree(e->d_q2_cnt); cudaFree(e->d_hits);
     cudaFreeHost(e->h_hits_pinned); cudaFreeHost(e->h_cnt_pinned);
+    if (e->h_abort_pinned) cudaFreeHost(e->h_abort_pinned);
     for (int s = 0; s < 2; ++s) {
         if (e->d_eval_slot[s]) cudaFree(e->d_eval_slot[s]);
         if (e->d_hits_slot[s]) cudaFree(e->d_hits_slot[s]);
@@ -6763,6 +6803,24 @@ bool tess_has_gpu_model(const TessEngine *e, const uint8_t weights_hash[32]) {
     return e->gpu_valid && memcmp(e->gpu_weights_hash, weights_hash, 32) == 0;
 }
 
+static void tess_pin_dig_l2(TessEngine *e, uint32_t M) {
+    if (!e || e->l2_pin_cap == 0 || e->l2_max_win == 0 || M == 0) return;
+    size_t dig_bytes = (size_t)(1ull + M + ((uint64_t)M * (M - 1ull)) / 2ull) * 32ull;
+    size_t pin_bytes = std::min(dig_bytes, std::min(e->l2_pin_cap, e->l2_max_win));
+    if (pin_bytes == 0) return;
+    cudaStreamAttrValue win{};
+    win.accessPolicyWindow.base_ptr = e->d_dig_buf;
+    win.accessPolicyWindow.num_bytes = pin_bytes;
+    win.accessPolicyWindow.hitRatio = 1.0f;
+    win.accessPolicyWindow.hitProp = cudaAccessPropertyPersisting;
+    win.accessPolicyWindow.missProp = cudaAccessPropertyStreaming;
+    if (cudaStreamSetAttribute(e->stream, cudaStreamAttributeAccessPolicyWindow, &win) == cudaSuccess) {
+        e->l2_pinned = true;
+    } else {
+        cudaGetLastError();
+    }
+}
+
 
 double tess_build_model_gpu_direct(
     TessEngine *e,
@@ -6823,7 +6881,8 @@ double tess_build_model_gpu_direct(
         M, e->d_single, e->d_d5m, e->d_l5d, e->d_l5in_p4, e->d_cl6m, e->d_cl6g, e->d_pair);
     k_build_lookup_tables<<<(e->N + 255u) / 256u, 256, 0, e->stream>>>(
         e->N, e->d_act_bits, e->d_aid, e->d_act_bytes, e->d_aid_p1);
-    CK(cudaStreamSynchronize(e->stream));
+
+    tess_pin_dig_l2(e, M);
 
     {
         std::lock_guard<std::mutex> lk(e->model_snap_mu);
@@ -6867,7 +6926,8 @@ double tess_upload_and_build_gpu(TessEngine *e) {
         s.M, e->d_single, e->d_d5m, e->d_l5d, e->d_l5in_p4, e->d_cl6m, e->d_cl6g, e->d_pair);
     k_build_lookup_tables<<<(e->N + 255u) / 256u, 256, 0, e->stream>>>(
         e->N, e->d_act_bits, e->d_aid, e->d_act_bytes, e->d_aid_p1);
-    CK(cudaStreamSynchronize(e->stream));
+
+    tess_pin_dig_l2(e, s.M);
 
     {
         std::lock_guard<std::mutex> lk(e->model_snap_mu);
@@ -6916,9 +6976,13 @@ void tess_set_job(TessEngine *e, const uint8_t header80[80], const uint8_t targe
     prev5.v11_r0   = pre.v11_r0;
     prev5.v14_d3   = neb_rotr32(pre.v14_r0 ^ prev5.v3_4_sum, 16);
     prev5.v15_r0   = pre.v15_r0;
-    CK(cudaMemcpyToSymbolAsync(c_pre_v4, &prev4, sizeof(B3HeaderPreV4), 0, cudaMemcpyHostToDevice, e->stream));
-    CK(cudaMemcpyToSymbolAsync(c_pre_v5, &prev5, sizeof(B3HeaderPreV5), 0, cudaMemcpyHostToDevice, e->stream));
-    CK(cudaMemcpyToSymbolAsync(c_pre, &pre, sizeof(B3HeaderPre), 0, cudaMemcpyHostToDevice, e->stream));
+    if (e->profile == TessEngine::PROF_SM120_BLK384 && e->active_tpb == 512u) {
+        CK(cudaMemcpyToSymbolAsync(c_pre_v4, &prev4, sizeof(B3HeaderPreV4), 0, cudaMemcpyHostToDevice, e->stream));
+    } else {
+        CK(cudaMemcpyToSymbolAsync(c_pre_v4, &prev4, sizeof(B3HeaderPreV4), 0, cudaMemcpyHostToDevice, e->stream));
+        CK(cudaMemcpyToSymbolAsync(c_pre_v5, &prev5, sizeof(B3HeaderPreV5), 0, cudaMemcpyHostToDevice, e->stream));
+        CK(cudaMemcpyToSymbolAsync(c_pre, &pre, sizeof(B3HeaderPre), 0, cudaMemcpyHostToDevice, e->stream));
+    }
     CK(cudaMemcpyToSymbolAsync(c_bound, bound, 32, 0, cudaMemcpyHostToDevice, e->stream));
 }
 
@@ -6939,7 +7003,7 @@ uint64_t tess_launch_batch_async(TessEngine *e, int slot, uint32_t start_nonce, 
         if (e->N <= 7168u) {
             k_mine_tess_r45<1024, 8192, 1, true, 1, 2, 896, 2, 1, true, true, true, true, false, true, true, true, true, true><<<blocks, 1024, e->active_wsmem, e->stream>>>(
                 e->N, e->gpu_M, start_nonce, e->d_aid_p1,
-                e->d_dig_buf, e->d_eval_slot[slot], e->d_hits_slot[slot], MAX_HITS_TESS, k_one, 4096u);
+                e->d_dig_buf, e->d_eval_slot[slot], e->d_hits_slot[slot], MAX_HITS_TESS, k_one, 4096u, e->d_abort);
         } else {
             k_mine_tess_r40<384, 8192, 2, true, 1, 0, 1024, 2, 1, true, true, true, true, false, true><<<blocks, 384, e->active_wsmem, e->stream>>>(
                 e->N, e->gpu_M, start_nonce, e->d_aid_p1,
@@ -6950,7 +7014,7 @@ uint64_t tess_launch_batch_async(TessEngine *e, int slot, uint32_t start_nonce, 
         if (e->active_tpb == 512u) {
             k_mine_tess_r45<512, 4096, 2, false, 0, 2, 896, 9, 2, true, true, false, false, false, false, true, true, true, true><<<blocks, 512, e->active_wsmem, e->stream>>>(
                 e->N, e->gpu_M, start_nonce, e->d_aid_p1,
-                e->d_dig_buf, e->d_eval_slot[slot], e->d_hits_slot[slot], MAX_HITS_TESS, k_one, 4096u);
+                e->d_dig_buf, e->d_eval_slot[slot], e->d_hits_slot[slot], MAX_HITS_TESS, k_one, 4096u, e->d_abort);
         } else {
             k_mine_tess_r29<384, 1024, 2, 3, false, true, false, 0, false><<<blocks, 384, e->active_wsmem, e->stream>>>(
                 e->N, e->gpu_M, start_nonce, e->d_aid_p1,
@@ -7094,9 +7158,24 @@ bool tess_verify_parity(TessEngine *e_cpu, TessEngine *e_gpu) {
     return mismatches == 0;
 }
 
+void tess_set_abort(TessEngine *e, uint32_t v) {
+    if (!e || !e->h_abort_pinned) return;
+    *(volatile uint32_t *)e->h_abort_pinned = v;
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+}
+
 void tess_gpu_sync(TessEngine *e) {
     if (!e) return;
     CK(cudaStreamSynchronize(e->stream));
+    if (e->l2_pinned) {
+        cudaStreamAttrValue win{};
+        win.accessPolicyWindow.num_bytes = 0;
+        if (cudaStreamSetAttribute(e->stream, cudaStreamAttributeAccessPolicyWindow, &win) != cudaSuccess) {
+            cudaGetLastError();
+        }
+        cudaCtxResetPersistingL2Cache();
+        e->l2_pinned = false;
+    }
 }
 
 bool tess_verify_cpu(

@@ -38,6 +38,7 @@
 #else
 #include <unistd.h>
 #include <fcntl.h>
+#include <dirent.h>
 #include <netdb.h>
 #include <sys/types.h>
 #include <sys/socket.h>
@@ -59,9 +60,37 @@ static inline void sleep_ms(int ms) {
 
 static std::atomic<bool> g_stop{false};
 static std::atomic<bool> g_pearl_paused{false};
+enum class PauseMode { AUTO = 0, WORKER, NOPAUSE, API, PGID };
+static PauseMode g_pause_mode = PauseMode::AUTO;
+static std::string g_pearl_proc_name = "peakminer";
+static TessEngine *g_eng_for_abort = nullptr;
 static int g_pearl_api_port = 0;
 static std::string g_pearl_api_key;
 static bool g_pearl_api_logged = false;
+
+static PauseMode effective_pause_mode() {
+    if (g_pause_mode != PauseMode::AUTO) return g_pause_mode;
+    if (g_pearl_api_port > 0 && !g_pearl_api_key.empty()) return PauseMode::API;
+    return PauseMode::PGID;
+}
+
+static PauseMode parse_pause_mode_str(const std::string &s) {
+    if (s == "worker") return PauseMode::WORKER;
+    if (s == "nopause" || s == "none" || s == "concurrent") return PauseMode::NOPAUSE;
+    if (s == "api") return PauseMode::API;
+    if (s == "pgid" || s == "job") return PauseMode::PGID;
+    return PauseMode::AUTO;
+}
+
+static const char *pause_mode_name(PauseMode m) {
+    switch (m) {
+        case PauseMode::WORKER: return "worker";
+        case PauseMode::NOPAUSE: return "nopause";
+        case PauseMode::API: return "api";
+        case PauseMode::PGID: return "pgid";
+        default: return "auto";
+    }
+}
 
 static int parse_http_status(const char *buf, int len) {
     if (!buf || len < 12) return 0;
@@ -80,7 +109,7 @@ static int parse_retry_after_secs(const char *buf, int len) {
     while (pos < low.size() && (low[pos] == ' ' || low[pos] == '\t')) ++pos;
     int v = atoi(low.c_str() + pos);
     if (v < 1) v = 1;
-    if (v > 5) v = 5;
+    if (v > 15) v = 15;
     return v;
 }
 
@@ -265,10 +294,13 @@ static void pearl_resume_pid(DWORD pid) {
 }
 
 static void pearl_pause() {
-    if (g_pearl_api_port > 0 && !g_pearl_api_key.empty()) {
-        if (!g_pearl_paused.exchange(true)) {
-            pearl_api_post("/control/pause", "{}", false);
-            sleep_ms(60);
+    PauseMode pm = effective_pause_mode();
+    if (pm == PauseMode::NOPAUSE) return;
+    if (pm == PauseMode::API) {
+        if (!g_pearl_paused.load()) {
+            if (pearl_api_post("/control/pause", "{}", false)) {
+                g_pearl_paused.store(true);
+            }
         }
         return;
     }
@@ -297,9 +329,12 @@ static void pearl_pause() {
 }
 
 static void pearl_resume() {
-    if (g_pearl_api_port > 0 && !g_pearl_api_key.empty()) {
-        if (g_pearl_paused.exchange(false)) {
+    PauseMode pm = effective_pause_mode();
+    if (pm == PauseMode::NOPAUSE) return;
+    if (pm == PauseMode::API) {
+        if (g_pearl_paused.load()) {
             pearl_api_post("/control/resume", "{}", true);
+            g_pearl_paused.store(false);
         }
         return;
     }
@@ -368,16 +403,134 @@ static bool pearl_spawn(const std::string &cmd) {
 }
 #else
 static pid_t g_pearl_pid = -1;
+static std::mutex g_worker_mtx;
+static std::vector<pid_t> g_paused_worker_pids;
 
 static void on_sig(int) {
     g_stop.store(true);
 }
 
+struct ProcEntry {
+    pid_t pid = 0;
+    pid_t ppid = 0;
+    std::string comm;
+};
+
+static std::vector<ProcEntry> linux_read_procs() {
+    std::vector<ProcEntry> out;
+    DIR *dir = opendir("/proc");
+    if (!dir) return out;
+    struct dirent *de = nullptr;
+    while ((de = readdir(dir)) != nullptr) {
+        if (de->d_name[0] < '0' || de->d_name[0] > '9') continue;
+        pid_t pid = (pid_t)atoi(de->d_name);
+        if (pid <= 0) continue;
+        char path[64];
+        snprintf(path, sizeof(path), "/proc/%d/stat", (int)pid);
+        FILE *fp = fopen(path, "r");
+        if (!fp) continue;
+        char buf[512];
+        size_t nr = fread(buf, 1, sizeof(buf) - 1, fp);
+        fclose(fp);
+        buf[nr] = '\0';
+        char *lp = strchr(buf, '(');
+        char *rp = strrchr(buf, ')');
+        if (!lp || !rp || rp <= lp) continue;
+        ProcEntry e;
+        e.pid = pid;
+        e.comm.assign(lp + 1, (size_t)(rp - lp - 1));
+        char st_ch = 0;
+        int pp = 0;
+        if (sscanf(rp + 1, " %c %d", &st_ch, &pp) >= 2) {
+            e.ppid = (pid_t)pp;
+            out.push_back(std::move(e));
+        }
+    }
+    closedir(dir);
+    return out;
+}
+
+static std::vector<pid_t> linux_find_pearl_workers() {
+    auto procs = linux_read_procs();
+    std::vector<pid_t> targets;
+    pid_t self = getpid();
+    if (g_pearl_pid > 0) {
+        std::vector<pid_t> tree{g_pearl_pid};
+        bool added = true;
+        while (added) {
+            added = false;
+            for (const auto &p : procs) {
+                if (p.pid == self) continue;
+                if (std::find(tree.begin(), tree.end(), p.ppid) != tree.end() &&
+                    std::find(tree.begin(), tree.end(), p.pid) == tree.end()) {
+                    tree.push_back(p.pid);
+                    added = true;
+                }
+            }
+        }
+        // Prefer leaf child/worker matching g_pearl_proc_name; fall back to any matching descendant.
+        for (const auto &p : procs) {
+            if (p.pid == g_pearl_pid || p.pid == self) continue;
+            if (std::find(tree.begin(), tree.end(), p.pid) == tree.end()) continue;
+            if (p.comm != g_pearl_proc_name) continue;
+            bool has_child = false;
+            for (const auto &q : procs) {
+                if (q.ppid == p.pid) { has_child = true; break; }
+            }
+            if (!has_child) targets.push_back(p.pid);
+        }
+        if (targets.empty()) {
+            for (const auto &p : procs) {
+                if (p.pid != self && p.comm == g_pearl_proc_name &&
+                    std::find(tree.begin(), tree.end(), p.pid) != tree.end()) {
+                    targets.push_back(p.pid);
+                }
+            }
+        }
+    } else {
+        // External PeakMiner supervisor+worker: pick matching processes whose parent also matches.
+        for (const auto &p : procs) {
+            if (p.pid == self || p.comm != g_pearl_proc_name) continue;
+            for (const auto &par : procs) {
+                if (par.pid == p.ppid && par.comm == g_pearl_proc_name) {
+                    targets.push_back(p.pid);
+                    break;
+                }
+            }
+        }
+        if (targets.empty()) {
+            for (const auto &p : procs) {
+                if (p.pid != self && p.comm == g_pearl_proc_name) targets.push_back(p.pid);
+            }
+        }
+    }
+    return targets;
+}
+
 static void pearl_pause() {
-    if (g_pearl_api_port > 0 && !g_pearl_api_key.empty()) {
-        if (!g_pearl_paused.exchange(true)) {
-            pearl_api_post("/control/pause", "{}", false);
-            sleep_ms(60);
+    PauseMode pm = effective_pause_mode();
+    if (pm == PauseMode::NOPAUSE) return;
+    if (pm == PauseMode::API) {
+        if (!g_pearl_paused.load()) {
+            if (pearl_api_post("/control/pause", "{}", false)) {
+                g_pearl_paused.store(true);
+            }
+        }
+        return;
+    }
+    if (pm == PauseMode::WORKER) {
+        std::lock_guard<std::mutex> lk(g_worker_mtx);
+        if (g_pearl_paused.exchange(true)) return;
+        g_paused_worker_pids = linux_find_pearl_workers();
+        size_t ok = 0;
+        for (pid_t w : g_paused_worker_pids) {
+            if (kill(w, SIGSTOP) == 0) ++ok;
+        }
+        static size_t last_w = 0;
+        if (ok != last_w) {
+            last_w = ok;
+            printf("[ORCH] Paused %zu %s worker PID(s) via SIGSTOP\n", ok, g_pearl_proc_name.c_str());
+            fflush(stdout);
         }
         return;
     }
@@ -387,10 +540,22 @@ static void pearl_pause() {
 }
 
 static void pearl_resume() {
-    if (g_pearl_api_port > 0 && !g_pearl_api_key.empty()) {
-        if (g_pearl_paused.exchange(false)) {
+    PauseMode pm = effective_pause_mode();
+    if (pm == PauseMode::NOPAUSE) return;
+    if (pm == PauseMode::API) {
+        if (g_pearl_paused.load()) {
             pearl_api_post("/control/resume", "{}", true);
+            g_pearl_paused.store(false);
         }
+        return;
+    }
+    if (pm == PauseMode::WORKER) {
+        std::lock_guard<std::mutex> lk(g_worker_mtx);
+        if (!g_pearl_paused.exchange(false)) return;
+        for (pid_t w : g_paused_worker_pids) {
+            kill(w, SIGCONT);
+        }
+        g_paused_worker_pids.clear();
         return;
     }
     if (g_pearl_pid > 0 && g_pearl_paused.exchange(false)) {
@@ -1078,6 +1243,7 @@ struct SharedState {
     std::vector<std::unique_ptr<PoolConn>> conns;
 
     std::mutex job_mu;
+    std::condition_variable slot_cv;
     NebJob cur_job;
     std::atomic<uint64_t> job_gen{0};
     std::atomic<int> cur_slot{-1};
@@ -1173,10 +1339,13 @@ static void handle_stratum_line(SharedState &st, PoolConn &c, const std::string 
                 c.pool_diff_gh = dgh;
                 printf("[STRATUM:%d %s] set_target diff=%.3fG\n", c.idx, c.host.c_str(), dgh);
                 fflush(stdout);
-                if (st.cur_job.slot == 1 && st.cur_job.conn_idx == c.idx) {
+                if (st.cur_job.slot == 1 && st.cur_job.conn_idx == c.idx &&
+                    dgh >= 1e-6 && memcmp(st.cur_job.target_le, tgt, 32) != 0) {
                     memcpy(st.cur_job.target_le, tgt, 32);
                     st.cur_job.diff_gh = dgh;
                     st.cur_job.gen = ++st.job_gen;
+                    if (g_eng_for_abort) tess_set_abort(g_eng_for_abort, 1u);
+                    st.slot_cv.notify_all();
                 }
             }
         }
@@ -1196,10 +1365,13 @@ static void handle_stratum_line(SharedState &st, PoolConn &c, const std::string 
                 c.pool_diff_gh = dgh;
                 printf("[STRATUM:%d %s] set_difficulty diff=%.3fG\n", c.idx, c.host.c_str(), dgh);
                 fflush(stdout);
-                if (st.cur_job.slot == 1 && st.cur_job.conn_idx == c.idx) {
+                if (st.cur_job.slot == 1 && st.cur_job.conn_idx == c.idx &&
+                    dgh >= 1e-6 && memcmp(st.cur_job.target_le, tgt, 32) != 0) {
                     memcpy(st.cur_job.target_le, tgt, 32);
                     st.cur_job.diff_gh = dgh;
                     st.cur_job.gen = ++st.job_gen;
+                    if (g_eng_for_abort) tess_set_abort(g_eng_for_abort, 1u);
+                    st.slot_cv.notify_all();
                 }
             }
         }
@@ -1252,6 +1424,7 @@ static void handle_stratum_line(SharedState &st, PoolConn &c, const std::string 
             printf("[STRATUM:%d %s] Received NEW Slot 1 model wh=%s... (GPU-Direct ready)\n",
                    c.idx, c.host.c_str(), wh_hex.substr(0, 16).c_str());
             fflush(stdout);
+            st.slot_cv.notify_all();
         }
     } else if (method == "mining.notify") {
         uint64_t slot_u = 0, height = 0, ver = 1, tstart = 0, twind = 3600, bits = 0, txcnt = 1, exp = 0;
@@ -1351,6 +1524,8 @@ static void handle_stratum_line(SharedState &st, PoolConn &c, const std::string 
             st.last_seen_slot = 1;
             memcpy(st.last_parent, par, 32);
             st.active_conn = c.idx;
+            if (prev_slot == 1 && g_eng_for_abort) tess_set_abort(g_eng_for_abort, 1u);
+            st.slot_cv.notify_all();
 
             if (prev_slot != 1) {
                 printf("[FAST-WIN:%d %s] >>> SLOT1 BLOCK height=%u job=%s!\n",
@@ -1370,6 +1545,8 @@ static void handle_stratum_line(SharedState &st, PoolConn &c, const std::string 
             if (st.cur_slot.load() == 1 && (h32 >= st.last_seen_height || memcmp(par, st.last_parent, 32) != 0)) {
                 st.cur_slot.store(0);
                 st.job_gen++;
+                if (g_eng_for_abort) tess_set_abort(g_eng_for_abort, 1u);
+                st.slot_cv.notify_all();
                 st.last_seen_height = std::max(st.last_seen_height, h32);
                 st.last_seen_slot = 0;
                 memcpy(st.last_parent, par, 32);
@@ -1469,6 +1646,12 @@ int main(int argc, char **argv) {
     if (const char *env_key = getenv("PEARL_API_KEY")) {
         g_pearl_api_key = env_key;
     }
+    if (const char *env_pm = getenv("PEARL_PAUSE_MODE")) {
+        g_pause_mode = parse_pause_mode_str(env_pm);
+    }
+    if (const char *env_pn = getenv("PEARL_PROC_NAME")) {
+        if (env_pn[0]) g_pearl_proc_name = env_pn;
+    }
 
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
@@ -1483,6 +1666,9 @@ int main(int argc, char **argv) {
         else if (a == "--pearl-cmd" && i + 1 < argc) pearl_cmd = argv[++i];
         else if (a == "--pearl-api-port" && i + 1 < argc) g_pearl_api_port = atoi(argv[++i]);
         else if (a == "--pearl-api-key" && i + 1 < argc) g_pearl_api_key = argv[++i];
+        else if (a == "--pause-mode" && i + 1 < argc) g_pause_mode = parse_pause_mode_str(argv[++i]);
+        else if (a == "--no-pause") g_pause_mode = PauseMode::NOPAUSE;
+        else if (a == "--pearl-proc-name" && i + 1 < argc) g_pearl_proc_name = argv[++i];
         else if (a == "--gpu" && i + 1 < argc) gpu_id = atoi(argv[++i]);
         else if (a == "--threads" && i + 1 < argc) cpu_threads = atoi(argv[++i]);
         else if (a == "--mode" && i + 1 < argc) {
@@ -1523,6 +1709,9 @@ int main(int argc, char **argv) {
 
     TessEngine *eng = tess_create(dataset.c_str(), gpu_id);
     if (!eng) { pearl_stop_child(); return 1; }
+    g_eng_for_abort = eng;
+    printf("[ORCH] Pause mode: %s (proc=%s)\n", pause_mode_name(effective_pause_mode()), g_pearl_proc_name.c_str());
+    fflush(stdout);
 
     SharedState st;
     st.wallet_worker = wallet_worker;
@@ -1660,7 +1849,10 @@ int main(int argc, char **argv) {
     while (!g_stop.load()) {
         if (st.cur_slot.load() != 1) {
             pearl_resume();
-            sleep_ms(1);
+            std::unique_lock<std::mutex> lk(st.job_mu);
+            st.slot_cv.wait_for(lk, std::chrono::milliseconds(50), [&]() {
+                return g_stop.load() || st.cur_slot.load() == 1;
+            });
             continue;
         }
 
@@ -1676,7 +1868,13 @@ int main(int argc, char **argv) {
                 std::lock_guard<std::mutex> lk(st.job_mu);
                 job = st.cur_job;
             }
-            if (job.slot != 1 || job.ex1.empty()) { sleep_ms(1); continue; }
+            if (job.slot != 1 || job.ex1.empty()) {
+                std::unique_lock<std::mutex> lk(st.job_mu);
+                st.slot_cv.wait_for(lk, std::chrono::milliseconds(50), [&]() {
+                    return g_stop.load() || st.cur_slot.load() != 1 || st.job_gen.load() != job.gen;
+                });
+                continue;
+            }
             burst_height = job.height;
 
             if (!tess_has_gpu_model(eng, job.weights_hash)) {
@@ -1692,7 +1890,8 @@ int main(int argc, char **argv) {
                         }
                     }
                     if (ready) break;
-                    sleep_ms(1);
+                    std::unique_lock<std::mutex> lk(st.job_mu);
+                    st.slot_cv.wait_for(lk, std::chrono::milliseconds(20));
                 }
                 if (g_stop.load() || st.cur_slot.load() != 1) break;
                 if (!pearl_paused_now) {
@@ -1714,15 +1913,25 @@ int main(int argc, char **argv) {
                 pearl_paused_now = true;
             }
 
-            std::vector<uint8_t> ex2(job.ex2_size, 0);
-            uint64_t ec = ex2_counter++;
-            for (uint32_t b = 0; b < job.ex2_size && b < 8; ++b) ex2[b] = (uint8_t)((ec >> (8 * b)) & 0xFFu);
-            uint32_t ntime = job.time_start;
-            uint8_t hdr80[80];
-            build_neb_header80(job, job.ex1, ex2, ntime, hdr80);
-            tess_set_job(eng, hdr80, job.target_le);
+            if (g_stop.load() || st.cur_slot.load() != 1) break;
+            if (st.job_gen.load() != job.gen) continue;
 
-            auto enqueue_hits = [&](const std::vector<uint32_t> &hits_vec) {
+            std::vector<uint8_t> ex2_slot[2];
+            uint32_t ntime_slot[2] = {job.time_start, job.time_start};
+            uint8_t hdr80_slot[2][80];
+
+            auto prepare_slot_hdr = [&](int s) {
+                ex2_slot[s].assign(job.ex2_size, 0);
+                uint64_t ec = ex2_counter++;
+                for (uint32_t b = 0; b < job.ex2_size && b < 8; ++b) {
+                    ex2_slot[s][b] = (uint8_t)((ec >> (8 * b)) & 0xFFu);
+                }
+                ntime_slot[s] = job.time_start;
+                build_neb_header80(job, job.ex1, ex2_slot[s], ntime_slot[s], hdr80_slot[s]);
+                tess_set_job(eng, hdr80_slot[s], job.target_le);
+            };
+
+            auto enqueue_hits_slot = [&](int s, const std::vector<uint32_t> &hits_vec) {
                 if (hits_vec.empty()) return;
                 double t_val = 0.0;
                 for (int b = 31; b >= 0; --b) t_val = t_val * 256.0 + (double)job.target_le[b];
@@ -1735,10 +1944,10 @@ int main(int argc, char **argv) {
                     ps.height = job.height;
                     ps.job_id = job.job_id;
                     ps.diff_gh = diff_gh;
-                    ps.ntime = ntime;
-                    ps.ex2 = ex2;
+                    ps.ntime = ntime_slot[s];
+                    ps.ex2 = ex2_slot[s];
                     memcpy(ps.weights_hash, job.weights_hash, 32);
-                    memcpy(ps.hdr80, hdr80, 80);
+                    memcpy(ps.hdr80, hdr80_slot[s], 80);
                     memcpy(ps.target_le, job.target_le, 32);
                     ps.hit_nonce = hn;
                     sub_q.push_back(std::move(ps));
@@ -1754,6 +1963,9 @@ int main(int argc, char **argv) {
             bool in_flight[2] = {false, false};
             int cur = 0;
 
+            tess_set_abort(eng, 0u);
+            prepare_slot_hdr(cur);
+
             if (kernel_mode == 0) {
                 slot_scanned[cur] = tess_launch_batch_async(eng, cur, (uint32_t)next_nonce, batch_nonces);
                 in_flight[cur] = true;
@@ -1762,33 +1974,39 @@ int main(int argc, char **argv) {
 
             while (!g_stop.load() && st.job_gen.load() == active_gen) {
                 if (kernel_mode == 1) {
-                    if (next_nonce + batch_nonces > 0x100000000ull) break;
+                    if (next_nonce + batch_nonces > 0x100000000ull) {
+                        prepare_slot_hdr(0);
+                        next_nonce = 0;
+                    }
                     uint64_t eval_k2 = 0;
                     uint64_t sc = tess_mine_batch(eng, (uint32_t)next_nonce, batch_nonces, 1, hits, &eval_k2);
                     next_nonce += sc;
                     burst_scan += sc;
                     burst_eval += eval_k2;
-                    if (st.cur_slot.load() == 1) enqueue_hits(hits);
+                    if (st.cur_slot.load() == 1) enqueue_hits_slot(0, hits);
                     continue;
                 }
 
                 int nxt = cur ^ 1;
-                bool launched_next = false;
-                if (next_nonce + slot_scanned[cur] <= 0x100000000ull) {
-                    slot_scanned[nxt] = tess_launch_batch_async(eng, nxt, (uint32_t)next_nonce, batch_nonces);
-                    in_flight[nxt] = true;
-                    next_nonce += slot_scanned[nxt];
-                    launched_next = true;
+                if (next_nonce + slot_scanned[cur] > 0x100000000ull) {
+                    prepare_slot_hdr(nxt);
+                    next_nonce = 0;
+                } else {
+                    ex2_slot[nxt] = ex2_slot[cur];
+                    ntime_slot[nxt] = ntime_slot[cur];
+                    memcpy(hdr80_slot[nxt], hdr80_slot[cur], 80);
                 }
+                slot_scanned[nxt] = tess_launch_batch_async(eng, nxt, (uint32_t)next_nonce, batch_nonces);
+                in_flight[nxt] = true;
+                next_nonce += slot_scanned[nxt];
 
                 uint64_t eval_k2 = 0;
                 tess_collect_batch(eng, cur, hits, &eval_k2);
                 in_flight[cur] = false;
                 burst_scan += slot_scanned[cur];
                 burst_eval += eval_k2;
-                if (st.cur_slot.load() == 1) enqueue_hits(hits);
+                if (st.cur_slot.load() == 1) enqueue_hits_slot(cur, hits);
 
-                if (!launched_next) break;
                 cur = nxt;
             }
 
@@ -1799,19 +2017,19 @@ int main(int argc, char **argv) {
                     in_flight[s] = false;
                     burst_scan += slot_scanned[s];
                     burst_eval += eval_k2;
-                    if (st.cur_slot.load() == 1) enqueue_hits(hits);
+                    if (st.cur_slot.load() == 1) enqueue_hits_slot(s, hits);
                 }
             }
         }
 
         if (pearl_paused_now) {
             tess_gpu_sync(eng);
+            double burst_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - burst_t0).count();
             pearl_resume();
             {
                 std::lock_guard<std::mutex> lk(sub_mu);
                 sub_q.clear();
             }
-            double burst_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - burst_t0).count();
             total_tess_s += burst_s;
             double wall_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - run_start).count();
             printf("[BURST] h=%u dur=%.2fs (gpu_build=%.2fms) | active_eff=%.1f MH/s | wall_duty=%.1f%% | total A=%llu R=%llu\n",
@@ -1824,7 +2042,9 @@ int main(int argc, char **argv) {
         }
     }
 
+    pearl_resume();
     pearl_stop_child();
+    g_eng_for_abort = nullptr;
     sub_cv.notify_all();
     if (verify_thr.joinable()) verify_thr.join();
     for (auto &t : stratum_thrs) if (t.joinable()) t.join();
