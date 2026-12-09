@@ -1542,12 +1542,12 @@ static int run_combined_bench(const char *dataset_path, const char *models_json_
     // 2) Bit-exact combined-ticket parity on EVERY strategy
     uint8_t hdr[80];
     for (int i = 0; i < 80; ++i) hdr[i] = (uint8_t)(i * 37 + 11);
-    const CombinedStrategy strats[6] = {
-        COMB_HONEST, COMB_HYBRID_K4_K1, COMB_HYBRID_K4_K2, COMB_HYBRID_K3_K2, COMB_LUT_K1_K1, COMB_LUT_K2_K2
+    const CombinedStrategy strats[8] = {
+        COMB_HONEST, COMB_HYBRID_K4_K1, COMB_HYBRID_K4_K2, COMB_CROSS_L, COMB_HYBRID_K2_K4, COMB_HYBRID_K3_K2, COMB_LUT_K1_K1, COMB_LUT_K2_K2
     };
-    const uint32_t p_counts[6] = { 2048u, 16384u, 16384u, 16384u, 65536u, 32768u };
-    for (int i = 0; i < 6; ++i) {
-        if (strats[i] == COMB_HYBRID_K3_K2) {
+    const uint32_t p_counts[8] = { 2048u, 16384u, 16384u, 16384u, 16384u, 16384u, 65536u, 32768u };
+    for (int i = 0; i < 8; ++i) {
+        if (strats[i] == COMB_CROSS_L) {
             double p0_ms = comb_build_slot_gpu(eng, 0, packed[0], wh[0], true, &M0);
             printf("[BUILD] Optional Slot0 D_PAIR0 (M0=%u): %.2f ms\n", M0, p0_ms);
         }
@@ -1564,9 +1564,9 @@ static int run_combined_bench(const char *dataset_path, const char *models_json_
     comb_set_job(eng, hdr, hard_tgt);
     comb_set_abort(eng, 0u);
 
-    const uint32_t b_sizes[6] = { 1048576u, 33554432u, 16777216u, 33554432u, 67108864u, 33554432u };
+    const uint32_t b_sizes[8] = { 1048576u, 33554432u, 16777216u, 33554432u, 33554432u, 33554432u, 67108864u, 33554432u };
     printf("\n=== RTX GPU COMBINED-TICKET BENCHMARK (Mainnet Live Models M0=%u M1=%u) ===\n", M0, M1);
-    for (int i = 0; i < 6; ++i) {
+    for (int i = 0; i < 8; ++i) {
         std::vector<uint32_t> hits;
         uint64_t ev = 0;
         // Warmup
@@ -1663,7 +1663,7 @@ int main(int argc, char **argv) {
     if (pools.empty() || wallet_worker.empty()) {
         fprintf(stderr,
                 "Usage: %s --dataset <neb-datasets.bin> --pool [tcp://|tls://]host:port --wallet addr.worker "
-                "[--password|--pass PW] [--gpu id] [--strategy auto|hybrid42|hybrid32|ie2_k3|hybrid41|lut22|lut11|honest] "
+                "[--password|--pass PW] [--gpu id] [--strategy auto|hybrid24|cross_l|hybrid42|hybrid32|ie2_k3|hybrid41|lut22|lut11|honest] "
                 "[--asert-max-diff GH] [--asert-dip-pct PCT] [--pause-mode worker|api|pgid|nopause] "
                 "[--pearl-proc-name peakminer] [--bench live_models.json]\n",
                 argv[0]);
@@ -2005,9 +2005,11 @@ int main(int argc, char **argv) {
             active_strat = comb_resolve_strategy(eng, req_strategy);
             // 3) Lazily build D_PAIR ONLY if the resolved strategy benefits from it!
             const bool need_p0 = (active_strat == COMB_HYBRID_K4_K2 || active_strat == COMB_HYBRID_K3_K2 ||
-                                  active_strat == COMB_LUT_K2_K2);
+                                  active_strat == COMB_LUT_K2_K2    || active_strat == COMB_CROSS_L ||
+                                  active_strat == COMB_HYBRID_K2_K4);
             const bool need_p1 = (active_strat == COMB_HYBRID_K4_K2 || active_strat == COMB_HYBRID_K3_K2 ||
-                                  active_strat == COMB_LUT_K2_K2    || active_strat == COMB_HONEST);
+                                  active_strat == COMB_LUT_K2_K2    || active_strat == COMB_CROSS_L ||
+                                  active_strat == COMB_HYBRID_K2_K4 || active_strat == COMB_HONEST);
             if (need_p0) {
                 double p0 = comb_build_slot_gpu(eng, 0, packed0, job.wh_comb[0], true, &M0);
                 if (p0 < 0.0) { yield_on_build_fail("comb_build_slot_gpu(slot0 pair)", p0); continue; }
@@ -2038,6 +2040,8 @@ int main(int argc, char **argv) {
             switch (active_strat) {
                 case COMB_HONEST:       batch = 524288u;   break;
                 case COMB_HYBRID_K4_K2: batch = 16777216u; break;
+                case COMB_CROSS_L:      batch = 33554432u; break;
+                case COMB_HYBRID_K2_K4: batch = 33554432u; break;
                 case COMB_HYBRID_K3_K2: batch = 33554432u; break;
                 case COMB_HYBRID_K4_K1: batch = 33554432u; break;
                 case COMB_LUT_K2_K2:    batch = 33554432u; break;

@@ -153,21 +153,21 @@ GPU_PROFILES: Dict[str, GpuProfile] = {
         name="5070ti",
         arch="sm_120",
         pearl_th=228.0,
-        neb_mh=131.5,
+        neb_mh=210.7,
         prefork_neb_mh=130.0,
         power_delta_w=-20.0,
         pqhop_power_delta_w=-35.0,
-        notes="RTX 5070 Ti (70 SM, 48MB L2, GDDR7; P4b verified 131.52 MH/s hybrid42 AUTO, 228 TH/s Pearl)",
+        notes="RTX 5070 Ti (70 SM, 48MB L2, GDDR7; P5 verified 210.66 MH/s cross_l AUTO, 228 TH/s Pearl)",
     ),
     "5060": GpuProfile(
         name="5060",
         arch="sm_120",
         pearl_th=98.0,
-        neb_mh=56.3,
+        neb_mh=90.3,
         prefork_neb_mh=56.0,
         power_delta_w=-10.0,
         pqhop_power_delta_w=-15.0,
-        notes="RTX 5060 (30 SM, 32MB L2, 8GB GDDR7; scaled 30/70 from P4b 5070 Ti)",
+        notes="RTX 5060 (30 SM, 32MB L2, 8GB GDDR7; scaled 30/70 from P5 5070 Ti)",
     ),
     "4060ti": GpuProfile(
         name="4060ti",
@@ -193,31 +193,31 @@ GPU_PROFILES: Dict[str, GpuProfile] = {
         name="2080ti",
         arch="sm_75",
         pearl_th=28.0,
-        neb_mh=57.0,
+        neb_mh=79.0,
         prefork_neb_mh=75.0,
         power_delta_w=5.0,
         pqhop_power_delta_w=5.0,
-        notes="RTX 2080 Ti (68 SM, 5.5MB L2, 11GB GDDR6; P4b verified 56.99 MH/s hybrid42 AUTO, no native FP8 TC)",
+        notes="RTX 2080 Ti (68 SM, 5.5MB L2, 11GB GDDR6; P5 verified 79.05 MH/s cross_l AUTO, no native FP8 TC)",
     ),
     "2080s": GpuProfile(
         name="2080s",
         arch="sm_75",
         pearl_th=19.8,
-        neb_mh=40.3,
+        neb_mh=55.8,
         prefork_neb_mh=53.0,
         power_delta_w=5.0,
         pqhop_power_delta_w=5.0,
-        notes="RTX 2080 Super (48 SM, 4MB L2, 8GB GDDR6; scaled 48/68 from P4b 2080 Ti, no native FP8 TC)",
+        notes="RTX 2080 Super (48 SM, 4MB L2, 8GB GDDR6; scaled 48/68 from P5 2080 Ti, no native FP8 TC)",
     ),
     "2080": GpuProfile(
         name="2080",
         arch="sm_75",
         pearl_th=19.0,
-        neb_mh=38.5,
+        neb_mh=53.5,
         prefork_neb_mh=50.0,
         power_delta_w=5.0,
         pqhop_power_delta_w=5.0,
-        notes="RTX 2080 (46 SM, 4MB L2, 8GB GDDR6; scaled 46/68 from P4b 2080 Ti, no native FP8 TC)",
+        notes="RTX 2080 (46 SM, 4MB L2, 8GB GDDR6; scaled 46/68 from P5 2080 Ti, no native FP8 TC)",
     ),
 }
 
@@ -230,7 +230,7 @@ class GuardConfig:
     gpu_profile: str = "5070ti"
     gpu_id: int = 0
     pearl_th: float = 228.0
-    neb_mh: float = 131.5
+    neb_mh: float = 210.7
     prefork_neb_mh: float = 130.0
     power_delta_w: float = -20.0
     elec_usd_kwh: float = DEFAULT_ELEC_USD_KWH

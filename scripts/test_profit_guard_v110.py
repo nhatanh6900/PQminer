@@ -136,11 +136,11 @@ class TestBreakevenMath(unittest.TestCase):
             self.assertAlmostEqual(neb_rev - power_delta_cost, prl_day, places=6, msg=name)
             results[name] = d_be
 
-        # Turing/Ampere GPUs lacking FP8 TC must have substantially higher D_be than 5070 Ti
+        # Turing/Ampere GPUs lacking FP8 TC must have higher D_be than 5070 Ti
         self.assertGreater(results["2080ti"], results["5070ti"] * 2.5)
         self.assertGreater(results["2080s"], results["5070ti"] * 2.5)
         self.assertGreater(results["2080"], results["5070ti"] * 2.5)
-        self.assertGreater(results["3070"], results["5070ti"] * 1.5)
+        self.assertGreater(results["3070"], results["5070ti"])
 
     def test_invalid_inputs_return_zero_safely(self) -> None:
         self.assertEqual(pg.compute_breakeven_difficulty(0.0, 19.0, 0.22, 0.03, 3.0), 0.0)
