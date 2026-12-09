@@ -76,13 +76,18 @@ __device__ __forceinline__ void dev_b3_keyed64(const u32 key[8], u32 m[16], u32 
     dev_b3_compress(key, m, 0, 64, B3_CHUNK_START | B3_CHUNK_END | B3_ROOT | B3_KEYED, out);
 }
 
-// Rolled rounds 0..5 to avoid ~10 KB SASS I-cache thrashing inside GEMM kernels,
+struct alignas(16) PearlPowArgs {
+    u32 key[8];
+    u32 bound7;
+};
+
+// 2x-unrolled rounds 0..5 (3 iters of 2 rounds) cuts message-perm MOVs in half,
 // plus Round-7 pruning (skip G5 & G7 before checking (v7 ^ v15) > bound7).
 __device__ __forceinline__ bool dev_b3_jackpot_early(const u32 key[8], u32 m[16], u32 bound7, u32 out[8]) {
     u32 v0 = key[0], v1 = key[1], v2 = key[2], v3 = key[3], v4 = key[4], v5 = key[5], v6 = key[6], v7 = key[7];
     u32 v8 = 0x6A09E667u, v9 = 0xBB67AE85u, v10 = 0x3C6EF372u, v11 = 0xA54FF53Au;
     u32 v12 = 0, v13 = 0, v14 = 64, v15 = B3_CHUNK_START | B3_CHUNK_END | B3_ROOT | B3_KEYED;
-#pragma unroll 1
+#pragma unroll 2
     for (int r = 0; r < 6; r++) {
         DEV_B3G(v0, v4, v8,  v12, m[0],  m[1]);
         DEV_B3G(v1, v5, v9,  v13, m[2],  m[3]);
@@ -112,15 +117,13 @@ __device__ __forceinline__ bool dev_b3_jackpot_early(const u32 key[8], u32 m[16]
     return true;
 }
 
-__device__ __forceinline__ void dev_jackpot_one(u32 (&m)[16], u32 row, u32 col,
-                                                const u32 *__restrict__ pow_key,
-                                                const u32 *__restrict__ bound,
-                                                u32 *__restrict__ cand_count,
-                                                DevCandidate *__restrict__ cands) {
-    u32 key[8], h[8];
-#pragma unroll
-    for (int j = 0; j < 8; j++) key[j] = __ldg(pow_key + j);
-    if (!dev_b3_jackpot_early(key, m, __ldg(bound + 7), h)) return;
+__device__ __forceinline__ void dev_jackpot_vals(u32 (&m)[16], u32 row, u32 col,
+                                                 const u32 key[8], u32 bound7,
+                                                 const u32 *__restrict__ bound,
+                                                 u32 *__restrict__ cand_count,
+                                                 DevCandidate *__restrict__ cands) {
+    u32 h[8];
+    if (!dev_b3_jackpot_early(key, m, bound7, h)) return;
     bool ok = true;
 #pragma unroll
     for (int j = 7; j >= 0; j--) {
@@ -136,6 +139,17 @@ __device__ __forceinline__ void dev_jackpot_one(u32 (&m)[16], u32 row, u32 col,
             for (int j = 0; j < 8; j++) cands[slot].hash[j] = h[j];
         }
     }
+}
+
+__device__ __forceinline__ void dev_jackpot_one(u32 (&m)[16], u32 row, u32 col,
+                                                const u32 *__restrict__ pow_key,
+                                                const u32 *__restrict__ bound,
+                                                u32 *__restrict__ cand_count,
+                                                DevCandidate *__restrict__ cands) {
+    u32 key[8];
+#pragma unroll
+    for (int j = 0; j < 8; j++) key[j] = __ldg(pow_key + j);
+    dev_jackpot_vals(m, row, col, key, __ldg(bound + 7), bound, cand_count, cands);
 }
 
 // -----------------------------------------------------------------------------
@@ -188,38 +202,49 @@ __global__ void k_b3_parents(const u32 *__restrict__ key, const u32 *__restrict_
 #define NF_THREADS 128
 #define NF_USTRIDE 132
 
+// Precompute pf[k] and ps[k] once per attempt (instead of repeating in every block).
+__global__ void __launch_bounds__(NF_THREADS)
+k_noise_prep_pfps(const u32 *__restrict__ seed, const u32 *__restrict__ label,
+                  u32 k, unsigned char *__restrict__ d_pfps) {
+    const u32 tid = blockIdx.x * blockDim.x + threadIdx.x;
+    const u32 n_vec = k >> 3;
+    if (tid >= n_vec) return;
+    u32 key[8], lab[8], m[16], h[8];
+#pragma unroll
+    for (int j = 0; j < 8; j++) { key[j] = __ldg(seed + j); lab[j] = __ldg(label + j); }
+#pragma unroll
+    for (int j = 0; j < 8; j++) { m[j] = 0; m[8 + j] = lab[j]; }
+    m[1] = 1u + tid;
+    dev_b3_keyed64(key, m, h);
+    u64 pfv = 0, psv = 0;
+#pragma unroll
+    for (int j = 0; j < 8; j++) {
+        const u64 first = static_cast<u64>(h[j] & 127u);
+        const u64 sec   = first ^ static_cast<u64>(1u + __umulhi(127u, h[j]));
+        pfv |= first << (8 * j);
+        psv |= sec   << (8 * j);
+    }
+    reinterpret_cast<u64 *>(d_pfps)[tid] = pfv;
+    reinterpret_cast<u64 *>(d_pfps + k)[tid] = psv;
+}
+
 // Pre-expand A' and B' using constant64 (0x40) + borrow-free SWAR (x1 | 0x40404040) - x2 in [1, 127].
 // Every output element is strictly positive [1, 127], eliminating Tensor Core sign-bit toggling!
 // Because logicalM = searchM + 1 puts the nonce in row `searchM`, rows [0, searchM) need no nonce patch.
-template <int MAX_K>
 __global__ void __launch_bounds__(NF_THREADS)
 k_noise_fused(const u32 *__restrict__ seed, const u32 *__restrict__ label,
+              const unsigned char *__restrict__ d_pfps,
               u32 rows, u32 k, i8 *__restrict__ out,
               const int *__restrict__ d_abort, u32 *__restrict__ d_aborted_flag) {
     if (d_abort && __ldcg(d_abort)) {
         if (d_aborted_flag && threadIdx.x == 0) *d_aborted_flag = 1u;
         return;
     }
-    __shared__ __align__(16) unsigned char pf[MAX_K], ps[MAX_K];
     __shared__ __align__(16) unsigned char U[NF_ROWS * NF_USTRIDE];
     const u32 tid = threadIdx.x;
     u32 key[8], lab[8];
 #pragma unroll
     for (int j = 0; j < 8; j++) { key[j] = __ldg(seed + j); lab[j] = __ldg(label + j); }
-
-    for (u32 i = tid; i < k / 8; i += NF_THREADS) {
-        u32 m[16], h[8];
-#pragma unroll
-        for (int j = 0; j < 8; j++) { m[j] = 0; m[8 + j] = lab[j]; }
-        m[1] = 1u + i;
-        dev_b3_keyed64(key, m, h);
-#pragma unroll
-        for (int j = 0; j < 8; j++) {
-            const u32 first = h[j] & 127u;
-            pf[8 * i + j] = (unsigned char)first;
-            ps[8 * i + j] = (unsigned char)(first ^ (1u + __umulhi(127u, h[j])));
-        }
-    }
 
     const u32 row0 = blockIdx.x * NF_ROWS;
     for (u32 i = tid; i < NF_ROWS * 4; i += NF_THREADS) {
@@ -243,7 +268,8 @@ k_noise_fused(const u32 *__restrict__ seed, const u32 *__restrict__ label,
         const unsigned char *u = U + rl * NF_USTRIDE;
         i8 *dst = out + (u64)row * k;
         for (u32 c0 = 16 * lane; c0 < k; c0 += 512) {
-            const uint4 f4 = *(const uint4 *)(pf + c0), s4 = *(const uint4 *)(ps + c0);
+            const uint4 f4 = __ldg(reinterpret_cast<const uint4 *>(d_pfps + c0));
+            const uint4 s4 = __ldg(reinterpret_cast<const uint4 *>(d_pfps + k + c0));
             const u32 fv[4] = {f4.x, f4.y, f4.z, f4.w}, sv[4] = {s4.x, s4.y, s4.z, s4.w};
             u32 w[4];
 #pragma unroll
@@ -322,14 +348,15 @@ __device__ __forceinline__ void jackpot_tiles_cta(u32 tid, u32 warps, const TrWa
 // Backend 1: Blackwell sm_120a (k_pearl_gemm16_hop)
 // Warp-specialized 384-thread CTA: WG0+WG1 (warps 0..7, 240 regs) IMMA consumers
 // + WG2 (warps 8..11, 24 regs; warp 8 lane 0) async TMA producer + 2-slot tile ring
-// 2-stage BK=64 unrolled-2 (K_PAIRS=K/128), interleaved LOP3 fold, full s_tr[16] -> 0 spill!
+// Full 3-stage BK=64 zero-bubble TMA + m0/m1 in regs + s_tr[14] (100,608 B <= 101,376 B) -> 0 spill!
 // -----------------------------------------------------------------------------
 struct __align__(64) TmaDesc {
     u64 opaque[16];
 };
 
 #define G16_THREADS 384
-#define G16_STAGES  2
+#define G16_STAGES  3
+#define G16_STR_WORDS 14
 #define G15_BM 256
 #define G15_BN 192
 #define G15_A_BYTES (G15_BM * 64)
@@ -407,7 +434,7 @@ __device__ __forceinline__ void tma_load_2d_cta(u32 dst, const TmaDesc *map, int
 }
 __device__ __forceinline__ u32 lop3_xor(u32 a, u32 b, u32 c) {
     u32 r;
-    asm volatile("lop3.b32 %0, %1, %2, %3, 0x96;" : "=r"(r) : "r"(a), "r"(b), "r"(c));
+    asm("lop3.b32 %0, %1, %2, %3, 0x96;" : "=r"(r) : "r"(a), "r"(b), "r"(c));
     return r;
 }
 __device__ __forceinline__ void g16_fold_pj(int pj, const int (&acc)[4][12][4],
@@ -429,95 +456,67 @@ __device__ __forceinline__ void g16_fold_pj(int pj, const int (&acc)[4][12][4],
     p2 = lop3_xor(p2, (u32)acc[2][2 * pj + 1][2], (u32)acc[2][2 * pj + 1][3]);
     p3 = lop3_xor(p3, (u32)acc[3][2 * pj + 1][2], (u32)acc[3][2 * pj + 1][3]);
 }
-// Single-pair (BK=128 = Stage 0 + Stage 1) with ZERO swizzle recompute & ZERO Stage0->Stage1 bubble!
-__device__ __forceinline__ u32 g16_pair_bk128(int (&acc)[4][12][4],
-                                              u32 a0_0, u32 b0_0,
-                                              u32 full0, u32 full1, u32 empty0, u32 empty1,
-                                              u32 phase, u32 lane) {
-    u32 af[4][4], bf[2][4];
-    const u32 a1_0 = a0_0 ^ 32u;
-    const u32 b1_0 = b0_0 ^ 32u;
-
-    // Wait Stage 0 & load initial Slice 0
-    mbar_wait_fast<0>(full0, phase);
-#pragma unroll
-    for (int mi = 0; mi < 4; mi++) ldmatrix_x4(a0_0 + mi * 1024, af[mi][0], af[mi][1], af[mi][2], af[mi][3]);
-    ldmatrix_x4(b0_0, bf[0][0], bf[0][1], bf[0][2], bf[0][3]);
-
-    // Stage 0, Slice 0 (nj=5 prefetches Slice 1 bf[0] & af[0..3])
+__device__ __forceinline__ void g16_tr_commit(u32 word, u32 kp, u32 tid, u32 &m0, u32 &m1, u32 *s_tr) {
+    const u32 slot = kp & 15u;
+    if (slot == 0u)      m0 = (kp < 16u) ? word : (__funnelshift_l(m0, m0, 13) ^ word);
+    else if (slot == 1u) m1 = (kp < 16u) ? word : (__funnelshift_l(m1, m1, 13) ^ word);
+    else {
+        u32 *sp = s_tr + ((slot - 2u) * 256u + tid);
+        const u32 prev = (kp < 16u) ? 0u : *sp;
+        *sp = (kp < 16u) ? word : (__funnelshift_l(prev, prev, 13) ^ word);
+    }
+}
+// 3-stage BK=64 single-stage helper with zero stage-to-stage LDSM bubble!
+// On odd stages (do_fold), folds acc and commits transcript word; prefetches NEXT stage at nj==5.
+__device__ __forceinline__ u32 g16_stage_bk64(
+    int (&acc)[4][12][4], u32 (&af)[4][4], u32 (&bf)[2][4],
+    u32 a0_cur, u32 b0_cur, u32 a0_nxt, u32 b0_nxt,
+    u32 empty_cur, u32 full_nxt, u32 phase_nxt,
+    bool has_next, bool do_fold, u32 lane)
+{
+    const u32 a1_cur = a0_cur ^ 32u, b1_cur = b0_cur ^ 32u;
+    // Slice 0: af[0..3] & bf[0] already loaded!
 #pragma unroll
     for (int nj = 0; nj < 6; nj++) {
         const int cur = nj & 1, nxt = cur ^ 1;
-        if (nj + 1 < 6) ldmatrix_x4(b0_0 + (nj + 1) * 1024, bf[nxt][0], bf[nxt][1], bf[nxt][2], bf[nxt][3]);
-        else            ldmatrix_x4(b1_0, bf[nxt][0], bf[nxt][1], bf[nxt][2], bf[nxt][3]);
+        if (nj + 1 < 6) ldmatrix_x4(b0_cur + (nj + 1) * 1024, bf[nxt][0], bf[nxt][1], bf[nxt][2], bf[nxt][3]);
+        else            ldmatrix_x4(b1_cur,                   bf[nxt][0], bf[nxt][1], bf[nxt][2], bf[nxt][3]);
 #pragma unroll
         for (int mi = 0; mi < 4; mi++) {
             mma_s8_m16n8k32(acc[mi][2 * nj],     af[mi], bf[cur][0], bf[cur][1]);
             mma_s8_m16n8k32(acc[mi][2 * nj + 1], af[mi], bf[cur][2], bf[cur][3]);
-            if (nj == 5) ldmatrix_x4(a1_0 + mi * 1024, af[mi][0], af[mi][1], af[mi][2], af[mi][3]);
+            if (nj == 5) ldmatrix_x4(a1_cur + mi * 1024, af[mi][0], af[mi][1], af[mi][2], af[mi][3]);
         }
     }
-
-    // Stage 0, Slice 1 (nj=5 releases empty0 after final LDSM completion, waits full1, and prefetches Stage 1 Slice 0)
-    const u32 a0_1 = a0_0 + G15_STAGE_BYTES;
-    const u32 b0_1 = b0_0 + G15_STAGE_BYTES;
-#pragma unroll
-    for (int nj = 0; nj < 6; nj++) {
-        const int cur = nj & 1, nxt = cur ^ 1;
-        if (nj + 1 < 6) ldmatrix_x4(b1_0 + (nj + 1) * 1024, bf[nxt][0], bf[nxt][1], bf[nxt][2], bf[nxt][3]);
-        if (nj == 5) {
-            u32 dep;
-            asm volatile("xor.b32 %0, %1, %1;" : "=r"(dep) : "r"(bf[1][0]) : "memory");
-            __syncwarp();
-            if (lane == 0) mbar_arrive(empty0 + dep);
-            mbar_wait_fast<0>(full1, phase);
-            ldmatrix_x4(b0_1, bf[nxt][0], bf[nxt][1], bf[nxt][2], bf[nxt][3]);
-        }
-#pragma unroll
-        for (int mi = 0; mi < 4; mi++) {
-            mma_s8_m16n8k32(acc[mi][2 * nj],     af[mi], bf[cur][0], bf[cur][1]);
-            mma_s8_m16n8k32(acc[mi][2 * nj + 1], af[mi], bf[cur][2], bf[cur][3]);
-            if (nj == 5) ldmatrix_x4(a0_1 + mi * 1024, af[mi][0], af[mi][1], af[mi][2], af[mi][3]);
-        }
-    }
-
-    // Stage 1, Slice 0 (af & bf[0] already loaded -> zero Stage0->Stage1 bubble)
-    const u32 a1_1 = a1_0 + G15_STAGE_BYTES;
-    const u32 b1_1 = b1_0 + G15_STAGE_BYTES;
-#pragma unroll
-    for (int nj = 0; nj < 6; nj++) {
-        const int cur = nj & 1, nxt = cur ^ 1;
-        if (nj + 1 < 6) ldmatrix_x4(b0_1 + (nj + 1) * 1024, bf[nxt][0], bf[nxt][1], bf[nxt][2], bf[nxt][3]);
-        else            ldmatrix_x4(b1_1, bf[nxt][0], bf[nxt][1], bf[nxt][2], bf[nxt][3]);
-#pragma unroll
-        for (int mi = 0; mi < 4; mi++) {
-            mma_s8_m16n8k32(acc[mi][2 * nj],     af[mi], bf[cur][0], bf[cur][1]);
-            mma_s8_m16n8k32(acc[mi][2 * nj + 1], af[mi], bf[cur][2], bf[cur][3]);
-            if (nj == 5) ldmatrix_x4(a1_1 + mi * 1024, af[mi][0], af[mi][1], af[mi][2], af[mi][3]);
-        }
-    }
-
-    // Stage 1, Slice 1 + Interleaved LOP3 Fold
+    // Slice 1: release empty_cur at nj==5 (after LDSM completes), wait full_nxt & prefetch next stage Slice 0.
     u32 p0 = 0, p1 = 0, p2 = 0, p3 = 0;
 #pragma unroll
     for (int nj = 0; nj < 6; nj++) {
         const int cur = nj & 1, nxt = cur ^ 1;
-        if (nj + 1 < 6) ldmatrix_x4(b1_1 + (nj + 1) * 1024, bf[nxt][0], bf[nxt][1], bf[nxt][2], bf[nxt][3]);
+        if (nj + 1 < 6) ldmatrix_x4(b1_cur + (nj + 1) * 1024, bf[nxt][0], bf[nxt][1], bf[nxt][2], bf[nxt][3]);
         if (nj == 5) {
             u32 dep;
             asm volatile("xor.b32 %0, %1, %1;" : "=r"(dep) : "r"(bf[1][0]) : "memory");
             __syncwarp();
-            if (lane == 0) mbar_arrive(empty1 + dep);
+            if (lane == 0) mbar_arrive(empty_cur + dep);
+            if (has_next) {
+                mbar_wait_fast<0>(full_nxt, phase_nxt);
+                ldmatrix_x4(b0_nxt, bf[nxt][0], bf[nxt][1], bf[nxt][2], bf[nxt][3]);
+            }
         }
 #pragma unroll
         for (int mi = 0; mi < 4; mi++) {
             mma_s8_m16n8k32(acc[mi][2 * nj],     af[mi], bf[cur][0], bf[cur][1]);
             mma_s8_m16n8k32(acc[mi][2 * nj + 1], af[mi], bf[cur][2], bf[cur][3]);
+            if (nj == 5 && has_next) ldmatrix_x4(a0_nxt + mi * 1024, af[mi][0], af[mi][1], af[mi][2], af[mi][3]);
         }
-        if (nj > 0) g16_fold_pj(nj - 1, acc, p0, p1, p2, p3);
+        if (do_fold && nj > 0) g16_fold_pj(nj - 1, acc, p0, p1, p2, p3);
     }
-    g16_fold_pj(5, acc, p0, p1, p2, p3);
-    return lop3_xor(p0, p1, p2) ^ p3;
+    if (do_fold) {
+        g16_fold_pj(5, acc, p0, p1, p2, p3);
+        return lop3_xor(p0, p1, p2) ^ p3;
+    }
+    return 0u;
 }
 #endif
 
@@ -525,21 +524,19 @@ template <int GEMM_K>
 __global__ void __launch_bounds__(G16_THREADS, 1)
 k_pearl_gemm16_hop(const __grid_constant__ TmaDesc tmA, const __grid_constant__ TmaDesc tmB,
                    u32 M, u32 N, u32 *__restrict__ ws,
-                   const u32 *__restrict__ pow_key, const u32 *__restrict__ bound,
+                   PearlPowArgs pow_args, const u32 *__restrict__ bound,
                    u32 *__restrict__ cand_count, DevCandidate *__restrict__ cands,
                    const int *__restrict__ d_abort) {
 #if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 900)
-    constexpr int K_PAIRS = GEMM_K / 128;
+    constexpr int K_STEPS = GEMM_K / 64;
     (void)ws;
 
     extern __shared__ __align__(128) i8 smem_raw[];
     const u32 base       = smem_u32(smem_raw);
-    const u32 full0      = base + G16_STAGES * G15_STAGE_BYTES;
-    const u32 full1      = full0 + 8;
-    const u32 empty0     = full0 + 16;
-    const u32 empty1     = full0 + 24;
-    const u32 tile_ready = full0 + 32;
-    const u32 tile_free  = full0 + 48;
+    const u32 full_m     = base + G16_STAGES * G15_STAGE_BYTES; // 3 x 8B = 24B
+    const u32 empty_m    = full_m + 24;                         // 3 x 8B = 24B
+    const u32 tile_ready = full_m + 48;                         // 2 x 8B = 16B
+    const u32 tile_free  = full_m + 64;                         // 2 x 8B = 16B
     volatile u32 *s_tile_q = reinterpret_cast<volatile u32 *>(smem_raw + G16_STAGES * G15_STAGE_BYTES + 128);
     u32 *s_tr              = reinterpret_cast<u32 *>(smem_raw + G16_STAGES * G15_STAGE_BYTES + 256);
 
@@ -547,14 +544,16 @@ k_pearl_gemm16_hop(const __grid_constant__ TmaDesc tmA, const __grid_constant__ 
     const u32 mt = M / G15_BM, total = mt * (N / G15_BN);
 
     if (tid == 0) {
-        mbar_init(full0, 1);
-        mbar_init(full1, 1);
-        mbar_init(empty0, 8);
-        mbar_init(empty1, 8);
-        mbar_init(tile_ready, 1);
-        mbar_init(tile_ready + 8, 1);
-        mbar_init(tile_free, 8);
-        mbar_init(tile_free + 8, 8);
+#pragma unroll
+        for (int s = 0; s < G16_STAGES; s++) {
+            mbar_init(full_m + s * 8u, 1);
+            mbar_init(empty_m + s * 8u, 8);
+        }
+#pragma unroll
+        for (int s = 0; s < 2; s++) {
+            mbar_init(tile_ready + s * 8u, 1);
+            mbar_init(tile_free + s * 8u, 8);
+        }
         asm volatile("fence.mbarrier_init.release.cluster;\n" ::: "memory");
     }
     __syncthreads();
@@ -566,16 +565,15 @@ k_pearl_gemm16_hop(const __grid_constant__ TmaDesc tmA, const __grid_constant__ 
 
         const bool stop0 = (__ldcg(cand_count + 3) != 0u) || (d_abort && __ldcg(d_abort));
         u32 cur = (!stop0 && blockIdx.x < total) ? blockIdx.x : G16_END;
-        u32 phase = 0;
-        bool started = false;
-        u32 tslot = 0;
+        u32 stg = 0, phase = 0, tslot = 0, nt = 0;
+        bool wrapped = false;
 
         while (true) {
             if (tslot >= 2u) {
-                mbar_wait_fast<40>(tile_free + 8 * (tslot & 1u), ((tslot >> 1) - 1u) & 1u);
+                mbar_wait_fast<40>(tile_free + 8u * (tslot & 1u), ((tslot >> 1) - 1u) & 1u);
             }
             s_tile_q[tslot & 1u] = cur;
-            mbar_arrive(tile_ready + 8 * (tslot & 1u));
+            mbar_arrive(tile_ready + 8u * (tslot & 1u));
             tslot++;
             if (cur == G16_END) break;
 
@@ -586,22 +584,23 @@ k_pearl_gemm16_hop(const __grid_constant__ TmaDesc tmA, const __grid_constant__ 
             const int r_tile = static_cast<int>(r_idx * G15_BM);
             const int c_tile = static_cast<int>(c_idx * G15_BN);
 #pragma unroll 1
-            for (int kp = 0; kp < K_PAIRS; kp++) {
-                if (started) mbar_wait_fast<40>(empty0, phase);
-                mbar_expect_tx(full0, G15_STAGE_BYTES);
-                tma_load_2d_cta(base, &tmA, kp * 128, r_tile, full0);
-                tma_load_2d_cta(base + G15_A_BYTES, &tmB, kp * 128, c_tile, full0);
-
-                if (started) mbar_wait_fast<40>(empty1, phase);
-                mbar_expect_tx(full1, G15_STAGE_BYTES);
-                tma_load_2d_cta(base + G15_STAGE_BYTES, &tmA, kp * 128 + 64, r_tile, full1);
-                tma_load_2d_cta(base + G15_STAGE_BYTES + G15_A_BYTES, &tmB, kp * 128 + 64, c_tile, full1);
-
-                if (started) phase ^= 1u;
-                started = true;
+            for (int ks = 0; ks < K_STEPS; ks++) {
+                // Empty mbarrier lags TMA phase by 1 parity (phase ^ 1u) across all stages and tile turns.
+                if (wrapped) mbar_wait_fast<40>(empty_m + stg * 8u, phase ^ 1u);
+                const u32 f_mb = full_m + stg * 8u;
+                const u32 s_off = base + stg * G15_STAGE_BYTES;
+                mbar_expect_tx(f_mb, G15_STAGE_BYTES);
+                tma_load_2d_cta(s_off,               &tmA, ks * 64, r_tile, f_mb);
+                tma_load_2d_cta(s_off + G15_A_BYTES, &tmB, ks * 64, c_tile, f_mb);
+                if (++stg == static_cast<u32>(G16_STAGES)) {
+                    stg = 0u;
+                    phase ^= 1u;
+                    wrapped = true;
+                }
             }
 
-            if (d_abort && __ldcg(d_abort)) {
+            nt++;
+            if ((nt & 15u) == 0u && d_abort && __ldcg(d_abort)) {
                 cur = G16_END;
             } else {
                 const u32 cand = atomicAdd(cand_count + 1, 1u) + gridDim.x;
@@ -623,15 +622,14 @@ k_pearl_gemm16_hop(const __grid_constant__ TmaDesc tmA, const __grid_constant__ 
         asm volatile("" : "+r"(a0_0), "+r"(b0_0));
 
         int acc[4][12][4];
-        u32 phase = 0;
-        u32 tslot = 0;
-        u32 ntiles = 0;
+        u32 af[4][4], bf[2][4];
+        u32 stg = 0, phase = 0, tslot = 0, ntiles = 0;
 
         while (true) {
-            mbar_wait_fast<0>(tile_ready + 8 * (tslot & 1u), (tslot >> 1) & 1u);
+            mbar_wait_fast<0>(tile_ready + 8u * (tslot & 1u), (tslot >> 1) & 1u);
             const u32 cur = s_tile_q[tslot & 1u];
             __syncwarp();
-            if (lane == 0) mbar_arrive(tile_free + 8 * (tslot & 1u));
+            if (lane == 0) mbar_arrive(tile_free + 8u * (tslot & 1u));
             tslot++;
             if (cur == G16_END) break;
 
@@ -642,26 +640,49 @@ k_pearl_gemm16_hop(const __grid_constant__ TmaDesc tmA, const __grid_constant__ 
 #pragma unroll
                     for (int q = 0; q < 4; q++) acc[i][jj][q] = 0;
 
-#pragma unroll 1
-            for (int kp = 0; kp < K_PAIRS; kp++) {
-                const u32 word = g16_pair_bk128(acc, a0_0, b0_0, full0, full1, empty0, empty1, phase, lane);
-                phase ^= 1u;
+            u32 m0 = 0, m1 = 0;
 
-                u32 *sp = s_tr + ((kp & 15) * 256 + tid);
-                const u32 prev = (kp < 16) ? 0u : *sp;
-                *sp = (kp < 16) ? word : (__funnelshift_l(prev, prev, 13) ^ word);
+            // Cold prologue: wait first stage once per tile (overlaps tile+1 ks=0,1 during epilogue).
+            u32 stg_off = stg * G15_STAGE_BYTES;
+            mbar_wait_fast<0>(full_m + stg * 8u, phase);
+#pragma unroll
+            for (int mi = 0; mi < 4; mi++) {
+                ldmatrix_x4(a0_0 + stg_off + mi * 1024, af[mi][0], af[mi][1], af[mi][2], af[mi][3]);
+            }
+            ldmatrix_x4(b0_0 + stg_off, bf[0][0], bf[0][1], bf[0][2], bf[0][3]);
+
+#pragma unroll 1
+            for (int ks = 0; ks < K_STEPS; ks++) {
+                const u32 nstg = (stg == 2u) ? 0u : (stg + 1u);
+                const u32 nph  = (stg == 2u) ? (phase ^ 1u) : phase;
+                const u32 nxt_off = (stg == 2u) ? 0u : (stg_off + G15_STAGE_BYTES);
+                const bool has_next = (ks + 1 < K_STEPS);
+                const bool do_fold  = ((ks & 1) == 1);
+
+                const u32 word = g16_stage_bk64(acc, af, bf, a0_0 + stg_off, b0_0 + stg_off,
+                                                a0_0 + nxt_off, b0_0 + nxt_off,
+                                                empty_m + stg * 8u, full_m + nstg * 8u, nph,
+                                                has_next, do_fold, lane);
+                stg = nstg;
+                phase = nph;
+                stg_off = nxt_off;
+                if (do_fold) {
+                    g16_tr_commit(word, static_cast<u32>(ks >> 1), tid, m0, m1, s_tr);
+                }
             }
 
             u32 m[16];
+            m[0] = m0;
+            m[1] = m1;
 #pragma unroll
-            for (int i = 0; i < 16; i++) m[i] = s_tr[i * 256 + tid];
+            for (int i = 0; i < G16_STR_WORDS; i++) m[2 + i] = s_tr[i * 256u + tid];
 
             const u32 c_idx = cur / mt;
             const u32 r_raw = cur - c_idx * mt;
             const u32 r_idx = (c_idx & 1u) ? (mt - 1u - r_raw) : r_raw;
             const u32 row = r_idx * G15_BM + wm * 64 + (lane >> 2);
             const u32 col = c_idx * G15_BN + wn * 96 + 2 * (lane & 3);
-            dev_jackpot_one(m, row, col, pow_key, bound, cand_count, cands);
+            dev_jackpot_vals(m, row, col, pow_args.key, pow_args.bound7, bound, cand_count, cands);
             ntiles++;
         }
 
@@ -1093,6 +1114,7 @@ struct PearlGpu::Impl {
 
     i8 *d_a_prime[2] = {nullptr, nullptr};
     i8 *d_b_prime = nullptr;
+    unsigned char *d_pfps = nullptr;
     u32 *d_ws16 = nullptr;
     size_t ws16_bytes = 0;
 
@@ -1128,7 +1150,7 @@ struct PearlGpu::Impl {
     u32 *h_job_small = nullptr;
 
     static constexpr size_t G16_SMEM_BYTES =
-        G16_STAGES * (G15_BM + G15_BN) * 64 + 256 + 16 * 256 * sizeof(u32);
+        G16_STAGES * (G15_BM + G15_BN) * 64 + 256 + G16_STR_WORDS * 256 * sizeof(u32);
     static_assert(G16_SMEM_BYTES <= 101376, "sm_120a dynamic smem limit exceeded");
 };
 
@@ -1189,6 +1211,7 @@ PearlGpu::PearlGpu(int device_id, const GpuProfile &prof, bool blocking_sync, in
         double_buffered_a_ = false;
     }
     cuda_check(cudaMalloc(&impl_->d_b_prime, bytes_b), "cudaMalloc(B')");
+    cuda_check(cudaMalloc(&impl_->d_pfps, 2 * 16384), "cudaMalloc(pfps)");
 
     const bool enable_l2_persist = (l2_persist_mode < 0)
         ? !(prof_.backend == KernelBackend::SM120_TMA_G16 && info_.l2_bytes >= (48u << 20))
@@ -1290,6 +1313,7 @@ PearlGpu::~PearlGpu() {
     if (impl_->d_tree_b) cudaFree(impl_->d_tree_b);
     if (impl_->d_tree_a) cudaFree(impl_->d_tree_a);
     if (impl_->d_ws16) cudaFree(impl_->d_ws16);
+    if (impl_->d_pfps) cudaFree(impl_->d_pfps);
     if (impl_->d_a_prime[1] && impl_->d_a_prime[1] != impl_->d_a_prime[0]) cudaFree(impl_->d_a_prime[1]);
     if (impl_->d_a_prime[0]) cudaFree(impl_->d_a_prime[0]);
     if (impl_->d_b_prime) cudaFree(impl_->d_b_prime);
@@ -1424,30 +1448,13 @@ void PearlGpu::generate_noised_gpu(const std::array<uint8_t, 32> &seed,
     cuda_check(cudaMemcpyAsync(impl_->d_job_small, impl_->h_job_small, 17 * sizeof(u32),
                                cudaMemcpyHostToDevice, st), "upload noise seed/label");
     i8 *out = is_a ? impl_->d_a_prime[0] : impl_->d_b_prime;
+    u32 prep_grid = static_cast<u32>(((prof_.k >> 3) + NF_THREADS - 1) / NF_THREADS);
+    k_noise_prep_pfps<<<prep_grid, NF_THREADS, 0, st>>>(
+        impl_->d_job_small, impl_->d_job_small + 8, static_cast<u32>(prof_.k), impl_->d_pfps);
     u32 grid = static_cast<u32>((rows + NF_ROWS - 1) / NF_ROWS);
-    switch (prof_.k) {
-        case 2048:
-            k_noise_fused<2048><<<grid, NF_THREADS, 0, st>>>(
-                impl_->d_job_small, impl_->d_job_small + 8, static_cast<u32>(rows),
-                2048u, out, impl_->d_abort, impl_->d_job_small + 16);
-            break;
-        case 4096:
-            k_noise_fused<4096><<<grid, NF_THREADS, 0, st>>>(
-                impl_->d_job_small, impl_->d_job_small + 8, static_cast<u32>(rows),
-                4096u, out, impl_->d_abort, impl_->d_job_small + 16);
-            break;
-        case 8192:
-            k_noise_fused<8192><<<grid, NF_THREADS, 0, st>>>(
-                impl_->d_job_small, impl_->d_job_small + 8, static_cast<u32>(rows),
-                8192u, out, impl_->d_abort, impl_->d_job_small + 16);
-            break;
-        case 16384:
-            k_noise_fused<16384><<<grid, NF_THREADS, 0, st>>>(
-                impl_->d_job_small, impl_->d_job_small + 8, static_cast<u32>(rows),
-                16384u, out, impl_->d_abort, impl_->d_job_small + 16);
-            break;
-        default: throw std::runtime_error("unsupported k");
-    }
+    k_noise_fused<<<grid, NF_THREADS, 0, st>>>(
+        impl_->d_job_small, impl_->d_job_small + 8, impl_->d_pfps, static_cast<u32>(rows),
+        static_cast<u32>(prof_.k), out, impl_->d_abort, impl_->d_job_small + 16);
 }
 
 bool PearlGpu::set_job(const uint8_t header76[76], uint64_t job_seq) {
@@ -1522,31 +1529,14 @@ PendingAttempt PearlGpu::launch_pipelined(uint64_t nonce, const U256 &bound) {
     cuda_check(cudaMemcpyAsync(slot.d_small, slot.h_small, 28 * sizeof(u32),
                                cudaMemcpyHostToDevice, prep_st), "upload slot params");
 
+    u32 prep_grid = static_cast<u32>(((prof_.k >> 3) + NF_THREADS - 1) / NF_THREADS);
+    k_noise_prep_pfps<<<prep_grid, NF_THREADS, 0, prep_st>>>(
+        slot.d_small, slot.d_small + 8, static_cast<u32>(prof_.k), impl_->d_pfps);
     u32 nf_grid = static_cast<u32>((search_m() + NF_ROWS - 1) / NF_ROWS);
     i8 *a_buf = impl_->d_a_prime[si];
-    switch (prof_.k) {
-        case 2048:
-            k_noise_fused<2048><<<nf_grid, NF_THREADS, 0, prep_st>>>(
-                slot.d_small, slot.d_small + 8, static_cast<u32>(search_m()), 2048u, a_buf,
-                impl_->d_abort, slot.d_small + 27);
-            break;
-        case 4096:
-            k_noise_fused<4096><<<nf_grid, NF_THREADS, 0, prep_st>>>(
-                slot.d_small, slot.d_small + 8, static_cast<u32>(search_m()), 4096u, a_buf,
-                impl_->d_abort, slot.d_small + 27);
-            break;
-        case 8192:
-            k_noise_fused<8192><<<nf_grid, NF_THREADS, 0, prep_st>>>(
-                slot.d_small, slot.d_small + 8, static_cast<u32>(search_m()), 8192u, a_buf,
-                impl_->d_abort, slot.d_small + 27);
-            break;
-        case 16384:
-            k_noise_fused<16384><<<nf_grid, NF_THREADS, 0, prep_st>>>(
-                slot.d_small, slot.d_small + 8, static_cast<u32>(search_m()), 16384u, a_buf,
-                impl_->d_abort, slot.d_small + 27);
-            break;
-        default: throw std::runtime_error("unsupported k");
-    }
+    k_noise_fused<<<nf_grid, NF_THREADS, 0, prep_st>>>(
+        slot.d_small, slot.d_small + 8, impl_->d_pfps, static_cast<u32>(search_m()),
+        static_cast<u32>(prof_.k), a_buf, nullptr, nullptr);
 
     if (double_buffered_a_) {
         cuda_check(cudaEventRecord(slot.prep_done, prep_st), "cudaEventRecord(prep_done)");
@@ -1569,11 +1559,14 @@ PendingAttempt PearlGpu::launch_pipelined(uint64_t nonce, const U256 &bound) {
     slot.launched_at = std::chrono::steady_clock::now();
 
     if (prof_.backend == KernelBackend::SM120_TMA_G16) {
+        PearlPowArgs pow_args{};
+        for (int i = 0; i < 8; i++) pow_args.key[i] = slot.h_small[i];
+        pow_args.bound7 = slot.h_small[23];
         auto launch16 = [&](auto k_tag) {
             constexpr int KK = decltype(k_tag)::value;
             k_pearl_gemm16_hop<KK><<<info_.sm_count, G16_THREADS, Impl::G16_SMEM_BYTES, impl_->compute_stream>>>(
                 impl_->tmA[si], impl_->tmB, static_cast<u32>(search_m()), static_cast<u32>(prof_.n),
-                impl_->d_ws16, slot.d_small, slot.d_small + 16, slot.d_small + 24, slot.d_cands, impl_->d_abort);
+                impl_->d_ws16, pow_args, slot.d_small + 16, slot.d_small + 24, slot.d_cands, impl_->d_abort);
         };
         switch (prof_.k) {
             case 2048:  launch16(std::integral_constant<int, 2048>{});  break;

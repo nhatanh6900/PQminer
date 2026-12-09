@@ -2586,15 +2586,24 @@ __global__ void __launch_bounds__(256, 4) k_stage2_hybrid_p6_sm120(
         if (lane < n_in) {
             const uint4 jv = __ldcs(reinterpret_cast<const uint4*>(&d_eval_q[base + lane]));
             s_nonce[warp][lane] = jv.x;
-            reg_a01             = jv.y;
-            reg_a23             = jv.z;
+            if constexpr (!(SMALL_L2 && K_SPEC == 4)) {
+                reg_a01 = jv.y;
+                reg_a23 = jv.z;
+            }
             s_a1k[warp][lane]   = jv.w;
         }
         __syncwarp();
 
         for (uint32_t b = 0u; b < n_in; ++b) {
-            const uint32_t a01 = __shfl_sync(0xFFFFFFFFu, reg_a01, (int)b);
-            const uint32_t a23 = __shfl_sync(0xFFFFFFFFu, reg_a23, (int)b);
+            uint32_t a01, a23;
+            if constexpr (SMALL_L2 && K_SPEC == 4) {
+                const CandJob job = c_ld_candjob(&d_eval_q[base + b]);
+                a01 = job.a0_01;
+                a23 = job.a0_23;
+            } else {
+                a01 = __shfl_sync(0xFFFFFFFFu, reg_a01, (int)b);
+                a23 = __shfl_sync(0xFFFFFFFFu, reg_a23, (int)b);
+            }
             const uint32_t a0 = a01 & 0xFFFFu, a1 = a01 >> 16;
             const uint32_t a2 = a23 & 0xFFFFu, a3 = a23 >> 16;
 
@@ -2649,10 +2658,18 @@ __global__ void __launch_bounds__(256, 4) k_stage2_hybrid_p6_sm120(
                 int32_t sx0, sx1, sx2, sx3, sz0, sz1, sz2, sz3;
                 c_sumk_i8x4<K_SPEC>(px0, px1, px2, px3, sx0, sx1, sx2, sx3);
                 c_sumk_i8x4<K_SPEC>(pz0, pz1, pz2, pz3, sz0, sz1, sz2, sz3);
-                r0 += ((uint32_t)sx0 ^ (Kx + 0u)) + ((uint32_t)sz0 ^ (Kz + 0u));
+                r0 += ((uint32_t)sx0 ^ Kx) + ((uint32_t)sz0 ^ Kz);
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800) && (__CUDA_ARCH__ < 1000)
+                r1 += ((uint32_t)sx1 ^ c_add_imad(Kx, 1u, k_one)) + ((uint32_t)sz1 ^ c_add_imad(Kz, 1u, k_one));
+                r2 = c_add_imad(c_add_imad(r2, (uint32_t)sx2 ^ c_add_imad(Kx, 2u, k_one), k_one),
+                                (uint32_t)sz2 ^ c_add_imad(Kz, 2u, k_one), k_one);
+                r3 = c_add_imad(c_add_imad(r3, (uint32_t)sx3 ^ c_add_imad(Kx, 3u, k_one), k_one),
+                                (uint32_t)sz3 ^ c_add_imad(Kz, 3u, k_one), k_one);
+#else
                 r1 += ((uint32_t)sx1 ^ (Kx + 1u)) + ((uint32_t)sz1 ^ (Kz + 1u));
                 r2 += ((uint32_t)sx2 ^ (Kx + 2u)) + ((uint32_t)sz2 ^ (Kz + 2u));
                 r3 += ((uint32_t)sx3 ^ (Kx + 3u)) + ((uint32_t)sz3 ^ (Kz + 3u));
+#endif
             };
 
             if (__builtin_expect(meta6 == 0u, 1)) {
@@ -4522,7 +4539,8 @@ static CombinedEngine *comb_init_common(
     e->l2_bytes = (size_t)prop.l2CacheSize;
     e->small_l2 = (e->sm_major < 8) || (e->l2_bytes <= 8ull * 1024ull * 1024ull);
     if (e->sm_major >= 8 && prop.persistingL2CacheMaxSize > 0) {
-        size_t cap = std::min<size_t>((size_t)prop.persistingL2CacheMaxSize, 16ull * 1024ull * 1024ull);
+        const size_t target_cap = std::max<size_t>(16ull * 1024ull * 1024ull, e->l2_bytes / 2ull);
+        size_t cap = std::min<size_t>((size_t)prop.persistingL2CacheMaxSize, target_cap);
         if (cudaDeviceSetLimit(cudaLimitPersistingL2CacheSize, cap) == cudaSuccess) {
             e->l2_pin_cap = cap;
             e->l2_max_win = (size_t)prop.accessPolicyMaxWindowSize;
