@@ -186,8 +186,7 @@ chmod 0755 "$HIVE_PKG/neb_tess_dual_v3/"{neb-combined-miner,neb-tess-miner,pqmin
 (cd "$HIVE_PKG/neb_tess_dual_v3" && sha256sum * > SHA256SUMS.txt)
 tar -C "$HIVE_PKG" -czf "${ARG_WSL_STAGE}/${ARG_HIVE_ASSET}" neb_tess_dual_v3
 
-# Clean Source tarball
-(cd "${ARG_WSL_REPO}" && git archive --format=tar.gz --prefix="PQminer-${ARG_TAG}/" HEAD > "${ARG_WSL_STAGE}/${ARG_SRC_ASSET}")
+# Source tarball generated natively by Windows git (supports Windows worktrees cleanly)
 rm -rf "$PKG" "$HIVE_PKG"
 '@.Replace("__ARGS_JSON__", $winToWslArgs)
     Invoke-WslBash $pkgScript
@@ -197,6 +196,9 @@ rm -rf "$PKG" "$HIVE_PKG"
     $srcArchivePath   = Join-Path $stageWin $assetSrcName
     $sumsPath         = Join-Path $stageWin "SHA256SUMS.txt"
     $manifestPath     = Join-Path $stageWin "release_manifest.json"
+
+    git archive --format=tar.gz --prefix="PQminer-$Tag/" HEAD -o $srcArchivePath
+    if ($LASTEXITCODE -ne 0) { throw "git archive failed" }
 
     $hasWin = ($WinNebBin -and (Test-Path $WinNebBin) -and $WinTessBin -and (Test-Path $WinTessBin))
     $winArchivePath = Join-Path $stageWin $assetWinName
