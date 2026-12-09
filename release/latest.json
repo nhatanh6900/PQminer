@@ -1,53 +1,53 @@
 {
     "schema":  "pqminer.release.v1",
-    "tag":  "v3.4.0-p8-all",
-    "title":  "PQminer Phase 8 v3.4.0-p8-all (NEB P8 243.0 / 86.5 MH/s + Win64/Linux/HiveOS)",
-    "code_commit":  "4433ee9dc157961ff42bd7a05450ba7394d5c49fbd25facd1267f314796c6c1e",
-    "published_at":  "2026-12-09T13:16:10Z",
+    "tag":  "v3.5.0-p9-all",
+    "title":  "PQminer Phase 9 v3.5.0-p9-all (NEB P9 246.2 / 89.5 MH/s + Win64/Linux/HiveOS)",
+    "code_commit":  "c3670c317c381867cbff77ae46d70d17963d758e4e251dfa30f6c8e9811b506a",
+    "published_at":  "2026-12-09T13:45:12Z",
     "fork_height":  30420,
     "default_elec_usd_kwh":  0,
     "gpu_profiles_count":  37,
     "benchmarks":  {
                        "peakminer_v2225_v110_5070ti_net_mh":  165.34,
-                       "neb_p8_5070ti_crossl_mh":  231.84,
-                       "pqhop_p6c_5070ti_th":  192.39,
-                       "neb_p8_5070ti_hybrid42_mh":  243.02,
+                       "neb_p9_2080ti_crossl_mh":  87.01,
+                       "neb_p9_5070ti_hybrid42_mh":  246.19,
                        "pqhop_p6c_hop_avg_us":  92,
-                       "neb_p8_2080ti_hybrid42_mh":  86.55,
-                       "neb_p8_2080ti_crossl_mh":  84.27
+                       "neb_p9_5070ti_crossl_mh":  236.23,
+                       "pqhop_p6c_5070ti_th":  192.39,
+                       "neb_p9_2080ti_hybrid42_mh":  89.52
                    },
     "auto_update_cmd":  "curl -fsSL https://raw.githubusercontent.com/nhatanh6900/PQminer/main/scripts/auto_update.sh | bash -s -- --apply --restart",
     "auto_update_cmd_linux":  "curl -fsSL https://raw.githubusercontent.com/nhatanh6900/PQminer/main/scripts/auto_update.sh | bash -s -- --apply --restart",
     "auto_update_cmd_win":  "irm https://raw.githubusercontent.com/nhatanh6900/PQminer/main/scripts/auto_update.ps1 -OutFile auto_update.ps1; powershell -ExecutionPolicy Bypass -File .\\auto_update.ps1 -Apply",
-    "hiveos_custom_url":  "https://github.com/nhatanh6900/PQminer/releases/download/v3.4.0-p8-all/PQminer-Release-v3.4.0-p8-all-HiveOS.tar.gz",
+    "hiveos_custom_url":  "https://github.com/nhatanh6900/PQminer/releases/download/v3.5.0-p9-all/PQminer-Release-v3.5.0-p9-all-HiveOS.tar.gz",
     "assets":  {
                    "linux_x64":  {
-                                     "name":  "PQminer-Release-v3.4.0-p8-all-Linux-x64.tar.gz",
-                                     "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v3.4.0-p8-all/PQminer-Release-v3.4.0-p8-all-Linux-x64.tar.gz",
-                                     "sha256":  "0ade0bdde2cf080f277a87a0ce78a7136ce6200edf804e26989b31255eea6a9e",
-                                     "size":  5059476
+                                     "name":  "PQminer-Release-v3.5.0-p9-all-Linux-x64.tar.gz",
+                                     "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v3.5.0-p9-all/PQminer-Release-v3.5.0-p9-all-Linux-x64.tar.gz",
+                                     "sha256":  "3f3222c2e2f17982ad208dab18c0db2b6ea67f4c044e9ef90821b02f4cfbdbc3",
+                                     "size":  5023327
                                  },
                    "hiveos":  {
-                                  "name":  "PQminer-Release-v3.4.0-p8-all-HiveOS.tar.gz",
-                                  "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v3.4.0-p8-all/PQminer-Release-v3.4.0-p8-all-HiveOS.tar.gz",
-                                  "sha256":  "496021220ca39b29c52cba7cda6ec5e97580d4cac5c123138c49ebd80e8a9095",
-                                  "size":  5053584
+                                  "name":  "PQminer-Release-v3.5.0-p9-all-HiveOS.tar.gz",
+                                  "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v3.5.0-p9-all/PQminer-Release-v3.5.0-p9-all-HiveOS.tar.gz",
+                                  "sha256":  "e734f0865834208d2b5f806f60d0f7ea0a8bb59b0e8c88ed9ecf2bb97d32a65b",
+                                  "size":  5017380
                               },
                    "source":  {
-                                  "name":  "PQminer-Release-v3.4.0-p8-all-Source.tar.gz",
-                                  "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v3.4.0-p8-all/PQminer-Release-v3.4.0-p8-all-Source.tar.gz",
-                                  "sha256":  "cb1876b0a18fb89a257fdfa0044f3ad19862f2657ba646ae604ec7f73fa4f2e8",
-                                  "size":  293363
+                                  "name":  "PQminer-Release-v3.5.0-p9-all-Source.tar.gz",
+                                  "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v3.5.0-p9-all/PQminer-Release-v3.5.0-p9-all-Source.tar.gz",
+                                  "sha256":  "85fff53d718c48074b41e3f79b524e49bb691687442dd520023f79bd32e3b333",
+                                  "size":  293678
                               },
                    "sha256sums":  {
                                       "name":  "SHA256SUMS.txt",
-                                      "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v3.4.0-p8-all/SHA256SUMS.txt"
+                                      "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v3.5.0-p9-all/SHA256SUMS.txt"
                                   },
                    "win64":  {
-                                 "name":  "PQminer-Release-v3.4.0-p8-all-Win64.zip",
-                                 "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v3.4.0-p8-all/PQminer-Release-v3.4.0-p8-all-Win64.zip",
-                                 "sha256":  "c5ad7244d5f7c61a72e18e13bd7f3f3b98556931c6b3272c4d693ae85172bd01",
-                                 "size":  4565784
+                                 "name":  "PQminer-Release-v3.5.0-p9-all-Win64.zip",
+                                 "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v3.5.0-p9-all/PQminer-Release-v3.5.0-p9-all-Win64.zip",
+                                 "sha256":  "7ce46fb2537fbb5c6e8923a8d53cd54511d1cc9521ebc18550191ef024538173",
+                                 "size":  4529483
                              }
                }
 }
