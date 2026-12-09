@@ -1,53 +1,53 @@
 {
     "schema":  "pqminer.release.v1",
-    "tag":  "v3.2.0-p6-all",
-    "title":  "PQminer Phase 6 v3.2.0-p6-all (NEB P6c 206.6 / 81.7 MH/s + Win64/Linux/HiveOS)",
-    "code_commit":  "26998d1446873dc6cf83cb70354f60d20daffc8026dda03674798e0905c2ed7c",
-    "published_at":  "2026-12-09T12:15:49Z",
+    "tag":  "v3.3.0-p7-all",
+    "title":  "PQminer Phase 7 v3.3.0-p7-all (NEB P7 237.3 / 84.8 MH/s + Win64/Linux/HiveOS)",
+    "code_commit":  "a3aa78b7ec6f036921864b5c493254c1e1d5fd096ea72a8230fe76346c7cfc47",
+    "published_at":  "2026-12-09T12:47:58Z",
     "fork_height":  30420,
     "default_elec_usd_kwh":  0,
     "gpu_profiles_count":  37,
     "benchmarks":  {
-                       "neb_p6c_5070ti_hybrid42_mh":  206.62,
-                       "neb_p6c_5070ti_crossl_mh":  198.27,
-                       "neb_p6c_2080ti_hybrid42_mh":  81.66,
-                       "neb_p6c_2080ti_crossl_mh":  79.84,
                        "peakminer_v2225_v110_5070ti_net_mh":  165.34,
-                       "pqhop_p6c_5070ti_th":  192.39,
-                       "pqhop_p6c_hop_avg_us":  92
+                       "neb_p7_2080ti_crossl_mh":  82.45,
+                       "pqhop_p6c_hop_avg_us":  92,
+                       "neb_p7_5070ti_crossl_mh":  225.64,
+                       "neb_p7_5070ti_hybrid42_mh":  237.33,
+                       "neb_p7_2080ti_hybrid42_mh":  84.85,
+                       "pqhop_p6c_5070ti_th":  192.39
                    },
     "auto_update_cmd":  "curl -fsSL https://raw.githubusercontent.com/nhatanh6900/PQminer/main/scripts/auto_update.sh | bash -s -- --apply --restart",
     "auto_update_cmd_linux":  "curl -fsSL https://raw.githubusercontent.com/nhatanh6900/PQminer/main/scripts/auto_update.sh | bash -s -- --apply --restart",
     "auto_update_cmd_win":  "irm https://raw.githubusercontent.com/nhatanh6900/PQminer/main/scripts/auto_update.ps1 -OutFile auto_update.ps1; powershell -ExecutionPolicy Bypass -File .\\auto_update.ps1 -Apply",
-    "hiveos_custom_url":  "https://github.com/nhatanh6900/PQminer/releases/download/v3.2.0-p6-all/PQminer-Release-v3.2.0-p6-all-HiveOS.tar.gz",
+    "hiveos_custom_url":  "https://github.com/nhatanh6900/PQminer/releases/download/v3.3.0-p7-all/PQminer-Release-v3.3.0-p7-all-HiveOS.tar.gz",
     "assets":  {
                    "linux_x64":  {
-                                     "name":  "PQminer-Release-v3.2.0-p6-all-Linux-x64.tar.gz",
-                                     "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v3.2.0-p6-all/PQminer-Release-v3.2.0-p6-all-Linux-x64.tar.gz",
-                                     "sha256":  "423166ec86362005a0d248ecb422b7902a47a815aa679e7e108f8e67eb56c030",
-                                     "size":  5036649
+                                     "name":  "PQminer-Release-v3.3.0-p7-all-Linux-x64.tar.gz",
+                                     "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v3.3.0-p7-all/PQminer-Release-v3.3.0-p7-all-Linux-x64.tar.gz",
+                                     "sha256":  "42e183c97f39048324522db63ec70014d859bf8febd98fc1b1eb5c4fa7ab919c",
+                                     "size":  5066064
                                  },
                    "hiveos":  {
-                                  "name":  "PQminer-Release-v3.2.0-p6-all-HiveOS.tar.gz",
-                                  "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v3.2.0-p6-all/PQminer-Release-v3.2.0-p6-all-HiveOS.tar.gz",
-                                  "sha256":  "40d9a9107aa5f8d3ccd94a7c7cfdd8b901587237d9653656ead2449077da1493",
-                                  "size":  5029048
+                                  "name":  "PQminer-Release-v3.3.0-p7-all-HiveOS.tar.gz",
+                                  "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v3.3.0-p7-all/PQminer-Release-v3.3.0-p7-all-HiveOS.tar.gz",
+                                  "sha256":  "91e8071b6a0bea934a299f86686277c96020f8ce4bdc5a6d81d0af2a1350e8a4",
+                                  "size":  5057487
                               },
                    "source":  {
-                                  "name":  "PQminer-Release-v3.2.0-p6-all-Source.tar.gz",
-                                  "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v3.2.0-p6-all/PQminer-Release-v3.2.0-p6-all-Source.tar.gz",
-                                  "sha256":  "6d0fad404cee8d037b555c36bfce58a26d21c8b8725399de9db36cec1e635a10",
-                                  "size":  292830
+                                  "name":  "PQminer-Release-v3.3.0-p7-all-Source.tar.gz",
+                                  "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v3.3.0-p7-all/PQminer-Release-v3.3.0-p7-all-Source.tar.gz",
+                                  "sha256":  "7bb58a641b2c45478e9e2ea3be284ee867910ce9237a8c93630380036ebf4343",
+                                  "size":  292523
                               },
                    "sha256sums":  {
                                       "name":  "SHA256SUMS.txt",
-                                      "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v3.2.0-p6-all/SHA256SUMS.txt"
+                                      "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v3.3.0-p7-all/SHA256SUMS.txt"
                                   },
                    "win64":  {
-                                 "name":  "PQminer-Release-v3.2.0-p6-all-Win64.zip",
-                                 "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v3.2.0-p6-all/PQminer-Release-v3.2.0-p6-all-Win64.zip",
-                                 "sha256":  "1ea5c4817cc484fd5796ccb9967b056a1987bd646c3ee860b23c6f7de6eb8158",
-                                 "size":  4543020
+                                 "name":  "PQminer-Release-v3.3.0-p7-all-Win64.zip",
+                                 "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v3.3.0-p7-all/PQminer-Release-v3.3.0-p7-all-Win64.zip",
+                                 "sha256":  "3a2f05eec7ca76d3525adc7d664c764ff73afbb7ca0604e97328e3d7ee8c944b",
+                                 "size":  4569773
                              }
                }
 }
