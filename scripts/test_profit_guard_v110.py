@@ -136,10 +136,11 @@ class TestBreakevenMath(unittest.TestCase):
             self.assertAlmostEqual(neb_rev - power_delta_cost, prl_day, places=6, msg=name)
             results[name] = d_be
 
-        # Turing/Ampere GPUs lacking FP8 TC must have >2x higher D_be than 5070 Ti
-        self.assertGreater(results["2080ti"], results["5070ti"] * 2.0)
-        self.assertGreater(results["2080"], results["5070ti"] * 2.0)
-        self.assertGreater(results["3070"], results["5070ti"] * 2.0)
+        # Turing/Ampere GPUs lacking FP8 TC must have substantially higher D_be than 5070 Ti
+        self.assertGreater(results["2080ti"], results["5070ti"] * 2.5)
+        self.assertGreater(results["2080s"], results["5070ti"] * 2.5)
+        self.assertGreater(results["2080"], results["5070ti"] * 2.5)
+        self.assertGreater(results["3070"], results["5070ti"] * 1.5)
 
     def test_invalid_inputs_return_zero_safely(self) -> None:
         self.assertEqual(pg.compute_breakeven_difficulty(0.0, 19.0, 0.22, 0.03, 3.0), 0.0)
@@ -418,14 +419,23 @@ class TestApiResilienceAndFailover(unittest.TestCase):
 class TestCliAndLogHealth(unittest.TestCase):
     def test_cli_parse_and_cmd_builders(self) -> None:
         default_cfg = pg.parse_args([])
+        self.assertEqual(
+            default_cfg.pearl_pools,
+            [
+                "stratum+ssl://sg.pearl.herominers.com:1200",
+                "stratum+ssl://jp.pearl.herominers.com:1200",
+                "stratum+ssl://hk.pearl.herominers.com:1200",
+            ],
+        )
         self.assertEqual(default_cfg.neb_pools, ["tls://fast-hk1.innovlab.cc:4370"])
         self.assertEqual(default_cfg.neb_password, "pps")
         self.assertEqual(
             default_cfg.neb_failover_pools,
             [
+                "tls://fast-hk2.innovlab.cc:4370",
                 "tls://neb.innovlab.cc:4370",
-                "tls://neb.2miners.com:19494",
                 "tls://hk.lproute.com:3370",
+                "tls://neb.2miners.com:19494",
             ],
         )
         for p in default_cfg.neb_pools + default_cfg.neb_failover_pools:

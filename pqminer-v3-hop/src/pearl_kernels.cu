@@ -320,15 +320,17 @@ __device__ __forceinline__ void jackpot_tiles_cta(u32 tid, u32 warps, const TrWa
 
 // -----------------------------------------------------------------------------
 // Backend 1: Blackwell sm_120a (k_pearl_gemm16_hop)
-// 8 MMA warps (256 threads @ 255 regs -> 0 spill!) + warp 0 lane 0 2-stage TMA prefetch
-// Uses L2::evict_first on B' TMA loads so A' stays hot in L2, plus d_abort!
+// Warp-specialized 384-thread CTA: WG0+WG1 (warps 0..7, 240 regs) IMMA consumers
+// + WG2 (warps 8..11, 24 regs; warp 8 lane 0) async TMA producer + 2-slot tile ring
+// Uses FILL=+64 + L2::evict_first on B' TMA loads + s_tr[12] SMEM transcript -> 0 spill!
 // -----------------------------------------------------------------------------
 struct __align__(64) TmaDesc {
     u64 opaque[16];
 };
 
-#define G16_THREADS 256
+#define G16_THREADS 384
 #define G16_STAGES  3
+#define G16_TR_SMEM_WORDS 12
 #define G15_BM 256
 #define G15_BN 192
 #define G15_A_BYTES (G15_BM * 64)
@@ -373,27 +375,21 @@ __device__ __forceinline__ void mbar_expect_tx(u32 addr, u32 bytes) {
 __device__ __forceinline__ void mbar_arrive(u32 addr) {
     asm volatile("mbarrier.arrive.shared::cta.b64 _, [%0];\n" ::"r"(addr) : "memory");
 }
-__device__ __forceinline__ void mbar_wait(u32 addr, u32 parity) {
-    u32 done;
-    do {
-        asm volatile(
-            "{\n\t.reg .pred p;\n\t"
-            "mbarrier.try_wait.parity.shared::cta.b64 p, [%1], %2;\n\t"
-            "selp.u32 %0, 1, 0, p;\n\t}"
-            : "=r"(done) : "r"(addr), "r"(parity) : "memory");
-    } while (!done);
+template <int N>
+__device__ __forceinline__ void wg_reg_alloc() {
+    asm volatile("setmaxnreg.inc.sync.aligned.u32 %0;\n" :: "n"(N));
 }
-__device__ __forceinline__ bool mbar_test(u32 addr, u32 parity) {
-    u32 done;
+template <int N>
+__device__ __forceinline__ void wg_reg_dealloc() {
+    asm volatile("setmaxnreg.dec.sync.aligned.u32 %0;\n" :: "n"(N));
+}
+__device__ __forceinline__ void mbar_wait_hw(u32 addr, u32 parity) {
     asm volatile(
         "{\n\t.reg .pred p;\n\t"
-        "mbarrier.test_wait.parity.shared::cta.b64 p, [%1], %2;\n\t"
-        "selp.u32 %0, 1, 0, p;\n\t}"
-        : "=r"(done) : "r"(addr), "r"(parity) : "memory");
-    return done != 0;
-}
-__device__ __forceinline__ void mbar_wait_sleep(u32 addr, u32 parity, u32 ns) {
-    while (!mbar_test(addr, parity)) __nanosleep(ns);
+        "WAIT_%=:\n\t"
+        "mbarrier.try_wait.parity.shared::cta.b64 p, [%0], %1, 1000000;\n\t"
+        "@!p bra WAIT_%=;\n\t}"
+        :: "r"(addr), "r"(parity) : "memory");
 }
 __device__ __forceinline__ u64 make_evict_first_policy() {
     u64 policy;
@@ -430,18 +426,22 @@ __device__ __forceinline__ u32 g16_fold4_lop3(const int (&acc)[4][12][4]) {
     }
     return lop3_xor(p[0], p[1], p[2]) ^ p[3];
 }
-__device__ __forceinline__ void g16_slice(int (&acc)[4][12][4], u32 aAddr, u32 bAddr) {
-    u32 af[4][4];
+__device__ __forceinline__ void g16_slice_db(int (&acc)[4][12][4], u32 aAddr, u32 bAddr) {
+    u32 af[4][4], bf[2][4];
 #pragma unroll
     for (int mi = 0; mi < 4; mi++) ldmatrix_x4(aAddr + mi * 1024, af[mi][0], af[mi][1], af[mi][2], af[mi][3]);
+    ldmatrix_x4(bAddr, bf[0][0], bf[0][1], bf[0][2], bf[0][3]);
 #pragma unroll
     for (int nj = 0; nj < 6; nj++) {
-        u32 b0, b1, b2, b3;
-        ldmatrix_x4(bAddr + nj * 1024, b0, b1, b2, b3);
+        if (nj + 1 < 6) {
+            ldmatrix_x4(bAddr + (nj + 1) * 1024, bf[(nj + 1) & 1][0], bf[(nj + 1) & 1][1],
+                        bf[(nj + 1) & 1][2], bf[(nj + 1) & 1][3]);
+        }
+        const int c = nj & 1;
 #pragma unroll
         for (int mi = 0; mi < 4; mi++) {
-            mma_s8_m16n8k32(acc[mi][2 * nj],     af[mi], b0, b1);
-            mma_s8_m16n8k32(acc[mi][2 * nj + 1], af[mi], b2, b3);
+            mma_s8_m16n8k32(acc[mi][2 * nj],     af[mi], bf[c][0], bf[c][1]);
+            mma_s8_m16n8k32(acc[mi][2 * nj + 1], af[mi], bf[c][2], bf[c][3]);
         }
     }
 }
@@ -458,136 +458,151 @@ k_pearl_gemm16_hop(const __grid_constant__ TmaDesc tmA, const __grid_constant__ 
     constexpr int KT = GEMM_K / 64;
     (void)ws;
 
-    extern __shared__ __align__(1024) i8 smem_raw[];
-    const u32 base  = (smem_u32(smem_raw) + 1023u) & ~1023u;
-    const u32 full  = base + G16_STAGES * G15_STAGE_BYTES;
-    const u32 empty = full + 8 * G16_STAGES;
+    extern __shared__ __align__(128) i8 smem_raw[];
+    const u32 base       = smem_u32(smem_raw);
+    const u32 full       = base + G16_STAGES * G15_STAGE_BYTES;
+    const u32 empty      = full + 8 * G16_STAGES;
+    const u32 tile_ready = empty + 8 * G16_STAGES;
+    const u32 tile_free  = tile_ready + 16;
+    volatile u32 *s_tile_q = reinterpret_cast<volatile u32 *>(smem_raw + G16_STAGES * G15_STAGE_BYTES + 128);
+    u32 *s_tr              = reinterpret_cast<u32 *>(smem_raw + G16_STAGES * G15_STAGE_BYTES + 256);
 
     const u32 tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
     const u32 mt = M / G15_BM, total = mt * (N / G15_BN);
-    __shared__ u32 s_cur;
-    __shared__ u32 s_nxt;
 
-    const u64 evict_pol = make_evict_first_policy();
     if (tid == 0) {
 #pragma unroll
         for (int s = 0; s < G16_STAGES; s++) {
             mbar_init(full + 8 * s, 1);
             mbar_init(empty + 8 * s, 8);
         }
-        asm volatile("fence.mbarrier_init.release.cluster;\n" ::: "memory");
-
-        const bool stop0 = (__ldcg(cand_count + 3) != 0u) || (d_abort && __ldcg(d_abort));
-        u32 c0 = (!stop0 && blockIdx.x < total) ? blockIdx.x : G16_END;
-        s_cur = c0;
-        s_nxt = G16_END;
-        if (c0 != G16_END) {
-            for (u32 k0 = 0; k0 < 2; k0++) {
-                const u32 dst = base + k0 * G15_STAGE_BYTES;
-                mbar_expect_tx(full + 8 * k0, G15_STAGE_BYTES);
-                tma_load_2d_cta(dst, &tmA, k0 * 64, (c0 % mt) * G15_BM, full + 8 * k0);
-                tma_load_2d_cta_evict(dst + G15_A_BYTES, &tmB, k0 * 64, (c0 / mt) * G15_BN, full + 8 * k0, evict_pol);
-            }
+#pragma unroll
+        for (int t = 0; t < 2; t++) {
+            mbar_init(tile_ready + 8 * t, 1);
+            mbar_init(tile_free + 8 * t, 8);
         }
+        asm volatile("fence.mbarrier_init.release.cluster;\n" ::: "memory");
     }
     __syncthreads();
 
-    u32 cur = s_cur;
-    if (cur == G16_END) return;
+    if (warp >= 8) {
+        // Producer warpgroup (WG2): deallocate pool regs so WG0+WG1 get 240 regs/thread.
+        wg_reg_dealloc<24>();
+        if (warp != 8 || lane != 0) return;
 
-    const u32 wm = warp >> 1, wn = warp & 1;
-    const u32 a_row = (lane & 7) + ((lane >> 3) & 1) * 8;
-    const u32 a_chunk = lane >> 4;
-    const u32 b_row = (lane & 7) + (lane >> 4) * 8;
-    const u32 b_chunk = (lane >> 3) & 1;
-    const u32 offA0 = g7_swz(wm * 64 + a_row, a_chunk);
-    const u32 offA1 = g7_swz(wm * 64 + a_row, 2 + a_chunk);
-    const u32 offB0 = G15_A_BYTES + g7_swz(wn * 96 + b_row, b_chunk);
-    const u32 offB1 = G15_A_BYTES + g7_swz(wn * 96 + b_row, 2 + b_chunk);
+        const u64 evict_pol = make_evict_first_policy();
+        const bool stop0 = (__ldcg(cand_count + 3) != 0u) || (d_abort && __ldcg(d_abort));
+        u32 cur = (!stop0 && blockIdx.x < total) ? blockIdx.x : G16_END;
+        u32 g = 0;
+        u32 tslot = 0;
 
-    int acc[4][12][4];
-    u32 tr[16];
-    u32 g = 0;
-    u32 ntiles = 0;
+        while (true) {
+            if (tslot >= 2u) {
+                mbar_wait_hw(tile_free + 8 * (tslot & 1u), ((tslot >> 1) - 1u) & 1u);
+            }
+            s_tile_q[tslot & 1u] = cur;
+            mbar_arrive(tile_ready + 8 * (tslot & 1u));
+            tslot++;
+            if (cur == G16_END) break;
 
-    while (cur != G16_END) {
-#pragma unroll
-        for (int i = 0; i < 4; i++)
-#pragma unroll
-            for (int jj = 0; jj < 12; jj++)
-#pragma unroll
-                for (int q = 0; q < 4; q++) acc[i][jj][q] = 0;
-#pragma unroll
-        for (int i = 0; i < 16; i++) tr[i] = 0;
+            const u32 r_tile = (cur % mt) * G15_BM;
+            const u32 c_tile = (cur / mt) * G15_BN;
+            for (int kt = 0; kt < KT; kt++, g++) {
+                const u32 s = g % G16_STAGES;
+                if (g >= G16_STAGES) {
+                    mbar_wait_hw(empty + 8 * s, (g / G16_STAGES - 1u) & 1u);
+                }
+                const u32 dst = base + s * G15_STAGE_BYTES;
+                mbar_expect_tx(full + 8 * s, G15_STAGE_BYTES);
+                tma_load_2d_cta(dst, &tmA, kt * 64, r_tile, full + 8 * s);
+                tma_load_2d_cta_evict(dst + G15_A_BYTES, &tmB, kt * 64, c_tile, full + 8 * s, evict_pol);
+            }
 
-        for (int kt = 0; kt < KT; kt++, g++) {
-            const u32 s = g % G16_STAGES;
-            if (tid == 0) {
-                const u32 pf_g = g + 2u;
-                const u32 pf_s = pf_g % G16_STAGES;
-                if (kt + 2 < KT) {
-                    if (pf_g >= G16_STAGES) {
-                        mbar_wait(empty + 8 * pf_s, (pf_g / G16_STAGES - 1) & 1);
-                    }
-                    const u32 dst = base + pf_s * G15_STAGE_BYTES;
-                    mbar_expect_tx(full + 8 * pf_s, G15_STAGE_BYTES);
-                    tma_load_2d_cta(dst, &tmA, (kt + 2) * 64, (cur % mt) * G15_BM, full + 8 * pf_s);
-                    tma_load_2d_cta_evict(dst + G15_A_BYTES, &tmB, (kt + 2) * 64, (cur / mt) * G15_BN, full + 8 * pf_s, evict_pol);
-                } else if (kt == KT - 2) {
-                    u32 nxt = G16_END;
-                    if (!(d_abort && __ldcg(d_abort))) {
-                        u32 cand = atomicAdd(cand_count + 1, 1u) + gridDim.x;
-                        if (cand < total) nxt = cand;
-                    }
-                    s_nxt = nxt;
-                    if (nxt != G16_END) {
-                        if (pf_g >= G16_STAGES) {
-                            mbar_wait(empty + 8 * pf_s, (pf_g / G16_STAGES - 1) & 1);
-                        }
-                        const u32 dst = base + pf_s * G15_STAGE_BYTES;
-                        mbar_expect_tx(full + 8 * pf_s, G15_STAGE_BYTES);
-                        tma_load_2d_cta(dst, &tmA, 0, (nxt % mt) * G15_BM, full + 8 * pf_s);
-                        tma_load_2d_cta_evict(dst + G15_A_BYTES, &tmB, 0, (nxt / mt) * G15_BN, full + 8 * pf_s, evict_pol);
-                    }
-                } else {
-                    const u32 nxt = s_nxt;
-                    if (nxt != G16_END) {
-                        if (pf_g >= G16_STAGES) {
-                            mbar_wait(empty + 8 * pf_s, (pf_g / G16_STAGES - 1) & 1);
-                        }
-                        const u32 dst = base + pf_s * G15_STAGE_BYTES;
-                        mbar_expect_tx(full + 8 * pf_s, G15_STAGE_BYTES);
-                        tma_load_2d_cta(dst, &tmA, 64, (nxt % mt) * G15_BM, full + 8 * pf_s);
-                        tma_load_2d_cta_evict(dst + G15_A_BYTES, &tmB, 64, (nxt / mt) * G15_BN, full + 8 * pf_s, evict_pol);
+            if (d_abort && __ldcg(d_abort)) {
+                cur = G16_END;
+            } else {
+                const u32 cand = atomicAdd(cand_count + 1, 1u) + gridDim.x;
+                cur = (cand < total) ? cand : G16_END;
+            }
+        }
+    } else {
+        // Consumer warpgroups (WG0 + WG1): warps 0..7 @ 240 regs/thread -> 0 B spill.
+        wg_reg_alloc<240>();
+
+        const u32 wm = warp >> 1, wn = warp & 1;
+        const u32 a_row = (lane & 7) + ((lane >> 3) & 1) * 8;
+        const u32 a_chunk = lane >> 4;
+        const u32 b_row = (lane & 7) + (lane >> 4) * 8;
+        const u32 b_chunk = (lane >> 3) & 1;
+        const u32 offA0 = g7_swz(wm * 64 + a_row, a_chunk);
+        const u32 offA1 = g7_swz(wm * 64 + a_row, 2 + a_chunk);
+        const u32 offB0 = G15_A_BYTES + g7_swz(wn * 96 + b_row, b_chunk);
+        const u32 offB1 = G15_A_BYTES + g7_swz(wn * 96 + b_row, 2 + b_chunk);
+
+        int acc[4][12][4];
+        u32 tr_reg[4];
+        u32 g = 0;
+        u32 tslot = 0;
+        u32 ntiles = 0;
+
+        while (true) {
+            mbar_wait_hw(tile_ready + 8 * (tslot & 1u), (tslot >> 1) & 1u);
+            const u32 cur = s_tile_q[tslot & 1u];
+            __syncwarp();
+            if (lane == 0) mbar_arrive(tile_free + 8 * (tslot & 1u));
+            tslot++;
+            if (cur == G16_END) break;
+
+#pragma unroll
+            for (int i = 0; i < 4; i++)
+#pragma unroll
+                for (int jj = 0; jj < 12; jj++)
+#pragma unroll
+                    for (int q = 0; q < 4; q++) acc[i][jj][q] = 0;
+#pragma unroll
+            for (int q = 0; q < 4; q++) tr_reg[q] = 0;
+
+            for (int kt = 0; kt < KT; kt++, g++) {
+                const u32 s = g % G16_STAGES;
+                mbar_wait_hw(full + 8 * s, (g / G16_STAGES) & 1u);
+                const u32 st = base + s * G15_STAGE_BYTES;
+                g16_slice_db(acc, st + offA0, st + offB0);
+                g16_slice_db(acc, st + offA1, st + offB1);
+                __syncwarp();
+                if (lane == 0) mbar_arrive(empty + 8 * s);
+                if (kt & 1) {
+                    const u32 word = g16_fold4_lop3(acc);
+                    const int c = kt >> 1;
+                    const int sl = c & 15;
+                    if (sl < G16_TR_SMEM_WORDS) {
+                        u32 *sp = s_tr + sl * 256 + tid;
+                        const u32 prev = (c < 16) ? 0u : *sp;
+                        *sp = (c < 16) ? word : (__funnelshift_l(prev, prev, 13) ^ word);
+                    } else {
+                        const u32 nw = (c < 16) ? word : (__funnelshift_l(tr_reg[0], tr_reg[0], 13) ^ word);
+                        tr_reg[0] = tr_reg[1];
+                        tr_reg[1] = tr_reg[2];
+                        tr_reg[2] = tr_reg[3];
+                        tr_reg[3] = nw;
                     }
                 }
             }
 
-            mbar_wait(full + 8 * s, (g / G16_STAGES) & 1);
-            const u32 st = base + s * G15_STAGE_BYTES;
-            g16_slice(acc, st + offA0, st + offB0);
-            g16_slice(acc, st + offA1, st + offB1);
-            __syncwarp();
-            if (lane == 0) mbar_arrive(empty + 8 * s);
-            if (kt & 1) {
-                const u32 word = g16_fold4_lop3(acc);
-                const int c = kt >> 1;
-                u32 nxt_w = (c < 16) ? word : (__funnelshift_l(tr[0], tr[0], 13) ^ word);
+            u32 m[16];
 #pragma unroll
-                for (int q = 0; q < 15; q++) tr[q] = tr[q + 1];
-                tr[15] = nxt_w;
-            }
+            for (int i = 0; i < G16_TR_SMEM_WORDS; i++) m[i] = s_tr[i * 256 + tid];
+#pragma unroll
+            for (int i = 0; i < 4; i++) m[G16_TR_SMEM_WORDS + i] = tr_reg[i];
+
+            const u32 row = (cur % mt) * G15_BM + wm * 64 + (lane >> 2);
+            const u32 col = (cur / mt) * G15_BN + wn * 96 + 2 * (lane & 3);
+            dev_jackpot_one(m, row, col, pow_key, bound, cand_count, cands);
+            ntiles++;
         }
 
-        const u32 row = (cur % mt) * G15_BM + wm * 64 + (lane >> 2);
-        const u32 col = (cur / mt) * G15_BN + wn * 96 + 2 * (lane & 3);
-        dev_jackpot_one(tr, row, col, pow_key, bound, cand_count, cands);
-        ntiles++;
-        __syncthreads();
-        cur = s_nxt;
-    }
-    if (tid == 0 && ntiles > 0) {
-        atomicAdd(cand_count + 2, ntiles);
+        if (tid == 0 && ntiles > 0) {
+            atomicAdd(cand_count + 2, ntiles);
+        }
     }
 #endif
 }
@@ -951,7 +966,7 @@ GpuProfile resolve_gpu_profile(const GpuInfo &info, int opt_k, int opt_m, int op
     if (prof.backend == KernelBackend::SM120_TMA_G16) {
         if (info.name.find("5070 Ti") != std::string::npos || info.l2_bytes >= (48u << 20)) {
             prof.k = 4096;
-            prof.m = 5120;   // searchM=5120 (logicalM=5121), A'=20MB -> double-buffered in 48MB L2 + 70*400 exact waves!
+            prof.m = 7680;   // searchM=7680 (logicalM=7681), A'=30MB pinned in 48MB L2 + 70*600 exact waves!
             prof.n = 268800;
             prof.source = "builtin-5070ti/bigL2";
         } else {
@@ -1047,7 +1062,9 @@ struct PearlGpu::Impl {
     u32 *d_job_small = nullptr;
     u32 *h_job_small = nullptr;
 
-    static constexpr size_t G16_SMEM_BYTES = 3 * (G15_BM + G15_BN) * 64 + 1024 + 128;
+    static constexpr size_t G16_SMEM_BYTES =
+        G16_STAGES * (G15_BM + G15_BN) * 64 + 256 + G16_TR_SMEM_WORDS * 256 * sizeof(u32);
+    static_assert(G16_SMEM_BYTES <= 101376, "sm_120a dynamic smem limit exceeded");
 };
 
 template <typename KernelFn>
@@ -1112,10 +1129,29 @@ PearlGpu::PearlGpu(int device_id, const GpuProfile &prof, bool blocking_sync, bo
         size_t persist_bytes = std::min(bytes_a, info_.l2_persist_max_bytes);
         size_t cap = (info_.l2_bytes * 3) / 4;
         if (cap > 0) persist_bytes = std::min(persist_bytes, cap);
+        int max_win = 0;
+        if (cudaDeviceGetAttribute(&max_win, cudaDevAttrMaxAccessPolicyWindowSize, device_id) == cudaSuccess &&
+            max_win > 0) {
+            persist_bytes = std::min(persist_bytes, static_cast<size_t>(max_win));
+        } else {
+            cudaGetLastError();
+        }
         if (persist_bytes >= (1u << 20)) {
             if (cudaDeviceSetLimit(cudaLimitPersistingL2CacheSize, persist_bytes) == cudaSuccess) {
                 l2_persist_bytes_ = persist_bytes;
                 impl_->l2_window_bytes = persist_bytes;
+                if (!double_buffered_a_) {
+                    cudaStreamAttrValue attr{};
+                    attr.accessPolicyWindow.base_ptr = impl_->d_a_prime[0];
+                    attr.accessPolicyWindow.num_bytes = impl_->l2_window_bytes;
+                    attr.accessPolicyWindow.hitRatio = 1.0f;
+                    attr.accessPolicyWindow.hitProp = cudaAccessPropertyPersisting;
+                    attr.accessPolicyWindow.missProp = cudaAccessPropertyStreaming;
+                    if (cudaStreamSetAttribute(impl_->compute_stream,
+                                               cudaStreamAttributeAccessPolicyWindow, &attr) != cudaSuccess) {
+                        cudaGetLastError();
+                    }
+                }
             } else {
                 cudaGetLastError();
             }
@@ -1439,7 +1475,7 @@ PendingAttempt PearlGpu::launch_pipelined(uint64_t nonce, const U256 &bound) {
                    "cudaStreamWaitEvent(compute->prep)");
     }
 
-    if (impl_->l2_window_bytes > 0) {
+    if (double_buffered_a_ && impl_->l2_window_bytes > 0) {
         cudaStreamAttrValue attr{};
         attr.accessPolicyWindow.base_ptr = a_buf;
         attr.accessPolicyWindow.num_bytes = impl_->l2_window_bytes;

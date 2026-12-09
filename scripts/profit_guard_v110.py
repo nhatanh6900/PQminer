@@ -83,8 +83,10 @@ DEFAULT_PREFORK_BIN = "/root/neb_tess_v3_oss/build/neb-tess-miner"
 DEFAULT_COMBINED_BIN = "/root/neb_v110_combined/build/neb-combined-miner"
 DEFAULT_DATASET_PATH = "/root/neb_tess_v2/Cache/neb-datasets.bin"
 
+# Pearl HeroMiners pools ordered by measured Stratum RTT from host (sg 239ms < jp 249ms < hk 306ms)
 DEFAULT_PEARL_POOLS: Tuple[str, ...] = (
     "stratum+ssl://sg.pearl.herominers.com:1200",
+    "stratum+ssl://jp.pearl.herominers.com:1200",
     "stratum+ssl://hk.pearl.herominers.com:1200",
 )
 DEFAULT_PEARL_WALLET = (
@@ -94,10 +96,12 @@ DEFAULT_PEARL_WALLET = (
 DEFAULT_NEB_POOLS: Tuple[str, ...] = (
     "tls://fast-hk1.innovlab.cc:4370",
 )
+# Pure neb-pool/1 failovers ordered by measured Stratum RTT (fast-hk2 308ms < neb 528ms < lproute 569ms < 2miners 668ms)
 DEFAULT_NEB_FAILOVER_POOLS: Tuple[str, ...] = (
+    "tls://fast-hk2.innovlab.cc:4370",
     "tls://neb.innovlab.cc:4370",
-    "tls://neb.2miners.com:19494",
     "tls://hk.lproute.com:3370",
+    "tls://neb.2miners.com:19494",
 )
 DEFAULT_NEB_WALLET = (
     "neb1en3hq6qx4yzwm03s6zr800j4n6akle246lxh6hzum00c7cjs8wnql55spw.home5070ti"
@@ -149,21 +153,21 @@ GPU_PROFILES: Dict[str, GpuProfile] = {
         name="5070ti",
         arch="sm_120",
         pearl_th=228.0,
-        neb_mh=116.7,
+        neb_mh=131.5,
         prefork_neb_mh=130.0,
         power_delta_w=-20.0,
         pqhop_power_delta_w=-35.0,
-        notes="RTX 5070 Ti (70 SM, 48MB L2, GDDR7; P3 verified 116.75 MH/s hybrid42 AUTO, 228 TH/s Pearl)",
+        notes="RTX 5070 Ti (70 SM, 48MB L2, GDDR7; P4b verified 131.52 MH/s hybrid42 AUTO, 228 TH/s Pearl)",
     ),
     "5060": GpuProfile(
         name="5060",
         arch="sm_120",
         pearl_th=98.0,
-        neb_mh=50.0,
+        neb_mh=56.3,
         prefork_neb_mh=56.0,
         power_delta_w=-10.0,
         pqhop_power_delta_w=-15.0,
-        notes="RTX 5060 (30 SM, 32MB L2, 8GB GDDR7; scaled 30/70 from P3 5070 Ti)",
+        notes="RTX 5060 (30 SM, 32MB L2, 8GB GDDR7; scaled 30/70 from P4b 5070 Ti)",
     ),
     "4060ti": GpuProfile(
         name="4060ti",
@@ -189,31 +193,31 @@ GPU_PROFILES: Dict[str, GpuProfile] = {
         name="2080ti",
         arch="sm_75",
         pearl_th=28.0,
-        neb_mh=52.0,
+        neb_mh=57.0,
         prefork_neb_mh=75.0,
         power_delta_w=5.0,
         pqhop_power_delta_w=5.0,
-        notes="RTX 2080 Ti (68 SM, 5.5MB L2, 11GB GDDR6; P3 verified 51.98 MH/s hybrid42 AUTO, no native FP8 TC)",
+        notes="RTX 2080 Ti (68 SM, 5.5MB L2, 11GB GDDR6; P4b verified 56.99 MH/s hybrid42 AUTO, no native FP8 TC)",
     ),
     "2080s": GpuProfile(
         name="2080s",
         arch="sm_75",
         pearl_th=19.8,
-        neb_mh=36.7,
+        neb_mh=40.3,
         prefork_neb_mh=53.0,
         power_delta_w=5.0,
         pqhop_power_delta_w=5.0,
-        notes="RTX 2080 Super (48 SM, 4MB L2, 8GB GDDR6; scaled 48/68 from P3 2080 Ti, no native FP8 TC)",
+        notes="RTX 2080 Super (48 SM, 4MB L2, 8GB GDDR6; scaled 48/68 from P4b 2080 Ti, no native FP8 TC)",
     ),
     "2080": GpuProfile(
         name="2080",
         arch="sm_75",
         pearl_th=19.0,
-        neb_mh=35.1,
+        neb_mh=38.5,
         prefork_neb_mh=50.0,
         power_delta_w=5.0,
         pqhop_power_delta_w=5.0,
-        notes="RTX 2080 (46 SM, 4MB L2, 8GB GDDR6; scaled 46/68 from P3 2080 Ti, no native FP8 TC)",
+        notes="RTX 2080 (46 SM, 4MB L2, 8GB GDDR6; scaled 46/68 from P4b 2080 Ti, no native FP8 TC)",
     ),
 }
 
@@ -226,7 +230,7 @@ class GuardConfig:
     gpu_profile: str = "5070ti"
     gpu_id: int = 0
     pearl_th: float = 228.0
-    neb_mh: float = 116.7
+    neb_mh: float = 131.5
     prefork_neb_mh: float = 130.0
     power_delta_w: float = -20.0
     elec_usd_kwh: float = DEFAULT_ELEC_USD_KWH
@@ -1814,7 +1818,8 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> GuardConfig:
         default=None,
         help=(
             "Failover pure neb-pool/1 stratum pool(s) (default: "
-            "tls://neb.innovlab.cc:4370, tls://neb.2miners.com:19494, tls://hk.lproute.com:3370; "
+            "tls://fast-hk2.innovlab.cc:4370, tls://neb.innovlab.cc:4370, "
+            "tls://hk.lproute.com:3370, tls://neb.2miners.com:19494; "
             "pass 'none' to disable)"
         ),
     )
