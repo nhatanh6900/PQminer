@@ -1,9 +1,9 @@
 {
     "schema":  "pqminer.release.v1",
-    "tag":  "v3.1.0-p5",
-    "title":  "PQminer Open-Source Suite v3.1.0-p5 (NEB v1.1.0 + PQHop + 37-GPU ProfitGuard + AutoUpdater)",
-    "code_commit":  "bc48749dbf6ea9fa30dee8d2ce6416d47234200f66fd69d764f35048617030fc",
-    "published_at":  "2026-12-09T11:13:01Z",
+    "tag":  "v3.1.1-p5-all",
+    "title":  "PQminer v3.1.1-p5-all (Win64 Schannel + Linux x64 + HiveOS + Track B P6c 192.4 TH/s)",
+    "code_commit":  "316fbee9f37204b505d577aefcbc5729e06c381f62e0bda190d01d1b840d0305",
+    "published_at":  "2026-12-09T11:26:07Z",
     "fork_height":  30420,
     "default_elec_usd_kwh":  0,
     "gpu_profiles_count":  37,
@@ -11,26 +11,41 @@
                        "neb_v110_5070ti_mh":  218.2,
                        "neb_v110_2080ti_mh":  79.05,
                        "peakminer_v2225_v110_5070ti_net_mh":  165.34,
-                       "pqhop_5070ti_th":  191.92,
-                       "pqhop_hop_avg_us":  40
+                       "pqhop_p6c_5070ti_th":  192.39,
+                       "pqhop_p6c_hop_avg_us":  92
                    },
     "auto_update_cmd":  "curl -fsSL https://raw.githubusercontent.com/nhatanh6900/PQminer/main/scripts/auto_update.sh | bash -s -- --apply --restart",
+    "auto_update_cmd_linux":  "curl -fsSL https://raw.githubusercontent.com/nhatanh6900/PQminer/main/scripts/auto_update.sh | bash -s -- --apply --restart",
+    "auto_update_cmd_win":  "irm https://raw.githubusercontent.com/nhatanh6900/PQminer/main/scripts/auto_update.ps1 -OutFile auto_update.ps1; powershell -ExecutionPolicy Bypass -File .\\auto_update.ps1 -Apply",
+    "hiveos_custom_url":  "https://github.com/nhatanh6900/PQminer/releases/download/v3.1.1-p5-all/PQminer-Release-v3.1.1-p5-all-HiveOS.tar.gz",
     "assets":  {
                    "linux_x64":  {
-                                     "name":  "PQminer-Release-v3.1.0-p5-Linux-x64.tar.gz",
-                                     "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v3.1.0-p5/PQminer-Release-v3.1.0-p5-Linux-x64.tar.gz",
-                                     "sha256":  "eaca98a49aedf5ddfebd613dac14b2a63ed96ef823a7039f9ba33fcaa1dae682",
-                                     "size":  4247441
+                                     "name":  "PQminer-Release-v3.1.1-p5-all-Linux-x64.tar.gz",
+                                     "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v3.1.1-p5-all/PQminer-Release-v3.1.1-p5-all-Linux-x64.tar.gz",
+                                     "sha256":  "e6a399ce69af85cb8f1c66dfe9b5939908c79b1f2d201334cd7504d5e3ea3db8",
+                                     "size":  4262706
                                  },
+                   "hiveos":  {
+                                  "name":  "PQminer-Release-v3.1.1-p5-all-HiveOS.tar.gz",
+                                  "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v3.1.1-p5-all/PQminer-Release-v3.1.1-p5-all-HiveOS.tar.gz",
+                                  "sha256":  "48f05502d97d1712cf63b8133a7799b580912eda663e55cc052b405e6d5662a7",
+                                  "size":  4256749
+                              },
                    "source":  {
-                                  "name":  "PQminer-Release-v3.1.0-p5-Source.tar.gz",
-                                  "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v3.1.0-p5/PQminer-Release-v3.1.0-p5-Source.tar.gz",
-                                  "sha256":  "b9c0dfb83d250b9ce796536f138039ba0cd0d95193ca6fc2eaf68ea676702982",
-                                  "size":  273861
+                                  "name":  "PQminer-Release-v3.1.1-p5-all-Source.tar.gz",
+                                  "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v3.1.1-p5-all/PQminer-Release-v3.1.1-p5-all-Source.tar.gz",
+                                  "sha256":  "35b28edc1602f893541b03b2c899e764635c1839038f3943ff9e8be22a6c4481",
+                                  "size":  284200
                               },
                    "sha256sums":  {
                                       "name":  "SHA256SUMS.txt",
-                                      "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v3.1.0-p5/SHA256SUMS.txt"
-                                  }
+                                      "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v3.1.1-p5-all/SHA256SUMS.txt"
+                                  },
+                   "win64":  {
+                                 "name":  "PQminer-Release-v3.1.1-p5-all-Win64.zip",
+                                 "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v3.1.1-p5-all/PQminer-Release-v3.1.1-p5-all-Win64.zip",
+                                 "sha256":  "6ff04544db0ced79b7000b42fb826d9f95e015905591caab17fd71424a34e93d",
+                                 "size":  3769558
+                             }
                }
 }
