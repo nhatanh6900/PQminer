@@ -105,7 +105,6 @@ __constant__ CombB3HeaderPre c_pre;
 __constant__ uint32_t        c_D0[8];
 __constant__ uint32_t        c_D0_L4[8]; // D0 contribution of Layer 4 only (o=0..31, q=0..767)
 __constant__ uint32_t        c_bound[8];
-__constant__ uint2           c_cl6_K[3][32];
 
 // ============================================================================
 // Fast PTX Rotations & BLAKE3 / ChaCha8 Primitives
@@ -792,7 +791,8 @@ __global__ void __launch_bounds__(256) k_sample_grad_kep1_slot(
     uint32_t      *__restrict__ d_cl6m,
     int8_t        *__restrict__ d_cl6g_i8, // Split-int8 (sentinel -128 -> d_cl6g fallback)
     int16_t       *__restrict__ d_cl6g,    // Cold exact int16 fallback (stride CL6_STRIDE=1440)
-    uint32_t      *__restrict__ d_slot_stats) // [0]=sum_popc_d5m, [1]=sum_ovf12_nz
+    uint32_t      *__restrict__ d_slot_stats, // [0]=sum_popc_d5m, [1]=sum_ovf12_nz
+    uint32_t      *__restrict__ d_cl6_wmeta)  // per-wave {ovf3 | mw0<<8 | mw1<<16 | mw2<<24}
 {
     const uint32_t sid = blockIdx.x;
     if (sid >= N) return;
@@ -835,6 +835,8 @@ __global__ void __launch_bounds__(256) k_sample_grad_kep1_slot(
     __shared__ uint32_t s_aid;
     __shared__ uint32_t s_cl6_ovf;
     __shared__ uint32_t s_cl6_max;
+    __shared__ uint32_t s_cl6_wovf;
+    __shared__ uint32_t s_cl6_wmax[3];
 
     const uint8_t *xp = d_vals + (size_t)sid * 784u;
     for (uint32_t i = tid; i < 784u; i += 256u) s_x[i] = (int8_t)xp[i];
@@ -1173,7 +1175,10 @@ __global__ void __launch_bounds__(256) k_sample_grad_kep1_slot(
         }
     }
     if (tid < 8u) s_D[tid] = 0u;
-    if (tid == 0u) { s_cl6_ovf = 0u; s_cl6_max = 0u; }
+    if (tid == 0u) {
+        s_cl6_ovf = 0u; s_cl6_max = 0u;
+        s_cl6_wovf = 0u; s_cl6_wmax[0] = 0u; s_cl6_wmax[1] = 0u; s_cl6_wmax[2] = 0u;
+    }
     __syncthreads();
     const uint32_t aid = s_aid;
     if (aid >= max_M) return;
@@ -1235,17 +1240,29 @@ __global__ void __launch_bounds__(256) k_sample_grad_kep1_slot(
         d_l5in_p8[(size_t)aid * 96u + c_l5in_p8_off(grp, ln)] = p8;
     }
     uint32_t ovf_local = 0u, max_local = 0u;
+    uint32_t wovf_local = 0u, wmax0 = 0u, wmax1 = 0u, wmax2 = 0u;
     for (uint32_t c = tid; c < CL6_STRIDE; c += 256u) {
         const int16_t v = (c < 1424u) ? s_cl6g[c] : (int16_t)0;
         d_cl6g[(size_t)aid * CL6_STRIDE + c] = v;
         const bool fit8 = (v >= -127 && v <= 127);
         d_cl6g_i8[(size_t)aid * CL6_STRIDE + c] = fit8 ? (int8_t)v : (int8_t)(-128);
-        if (!fit8) ovf_local |= (1u << (c >> 7));
+        const uint32_t w3 = c >> 9;
+        if (!fit8) {
+            ovf_local |= (1u << (c >> 7));
+            wovf_local |= (1u << w3);
+        }
         const uint32_t av = (uint32_t)(v < 0 ? -(int32_t)v : (int32_t)v);
         if (av > max_local) max_local = av;
+        if      (w3 == 0u) { if (av > wmax0) wmax0 = av; }
+        else if (w3 == 1u) { if (av > wmax1) wmax1 = av; }
+        else               { if (av > wmax2) wmax2 = av; }
     }
     if (ovf_local) atomicOr(&s_cl6_ovf, ovf_local);
     if (max_local) atomicMax(&s_cl6_max, max_local);
+    if (wovf_local) atomicOr(&s_cl6_wovf, wovf_local);
+    if (wmax0) atomicMax(&s_cl6_wmax[0], wmax0);
+    if (wmax1) atomicMax(&s_cl6_wmax[1], wmax1);
+    if (wmax2) atomicMax(&s_cl6_wmax[2], wmax2);
     for (uint32_t w = warp; w < 45u; w += 8u) {
         const uint32_t c = w * 32u + lane;
         const bool nz = (c < 1424u) && (s_cl6g[c] != 0);
@@ -1255,6 +1272,10 @@ __global__ void __launch_bounds__(256) k_sample_grad_kep1_slot(
     __syncthreads();
     if (tid == 0u) {
         d_cl6_meta[aid] = s_cl6_ovf | ((s_cl6_max < 255u ? s_cl6_max : 255u) << 16);
+        const uint32_t mw0 = (s_cl6_wmax[0] < 255u) ? s_cl6_wmax[0] : 255u;
+        const uint32_t mw1 = (s_cl6_wmax[1] < 255u) ? s_cl6_wmax[1] : 255u;
+        const uint32_t mw2 = (s_cl6_wmax[2] < 255u) ? s_cl6_wmax[2] : 255u;
+        d_cl6_wmeta[aid] = s_cl6_wovf | (mw0 << 8) | (mw1 << 16) | (mw2 << 24);
         if (d_slot_stats && s_cl6_ovf != 0u) atomicAdd(&d_slot_stats[1], 1u);
     }
 }
@@ -2510,11 +2531,12 @@ __global__ void k_pack_meta4(
     const uint32_t *__restrict__ d_d5m,
     const uint32_t *__restrict__ d_cl6_meta,
     const uint32_t *__restrict__ d_l4_row_off,
+    const uint32_t *__restrict__ d_cl6_wmeta,
     uint4          *__restrict__ d_meta4)
 {
     const uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < M) {
-        d_meta4[i] = make_uint4(d_d5m[i], d_cl6_meta[i], d_l4_row_off[i], 0u);
+        d_meta4[i] = make_uint4(d_d5m[i], d_cl6_meta[i], d_l4_row_off[i], d_cl6_wmeta[i]);
     }
 }
 
@@ -2542,9 +2564,7 @@ __global__ void __launch_bounds__(256, 4) k_stage2_hybrid_p6_sm120(
     __shared__ uint32_t s_d0[8][8][32]; // 8,192 B
     __shared__ uint32_t s_nonce[8][32]; // 1,024 B
     __shared__ uint32_t s_a1k[8][32];   // 1,024 B
-    __shared__ uint32_t s_a01[8][32];   // 1,024 B
-    __shared__ uint32_t s_a23[8][32];   // 1,024 B
-    __shared__ uint4    s_dp4[8][32];   // 4,096 B -> 16,384 B (4 blk/SM on sm_80+)
+    __shared__ uint4    s_dp4[8][32];   // 4,096 B -> 14,336 B user + 1,024 B drv = 15,360 B (4 blk/SM + 64KB L1 on sm_120!)
 
     const uint32_t warp = __shfl_sync(0xFFFFFFFFu, threadIdx.x >> 5, 0);
     const uint32_t lane = threadIdx.x & 31u;
@@ -2562,29 +2582,30 @@ __global__ void __launch_bounds__(256, 4) k_stage2_hybrid_p6_sm120(
         const uint32_t base = batch << 5;
         const uint32_t n_in = (n_cand - base < 32u) ? (n_cand - base) : 32u;
 
+        uint32_t reg_a01 = 0u, reg_a23 = 0u;
         if (lane < n_in) {
             const uint4 jv = __ldcs(reinterpret_cast<const uint4*>(&d_eval_q[base + lane]));
             s_nonce[warp][lane] = jv.x;
-            s_a01[warp][lane]   = jv.y;
-            s_a23[warp][lane]   = jv.z;
+            reg_a01             = jv.y;
+            reg_a23             = jv.z;
             s_a1k[warp][lane]   = jv.w;
         }
         __syncwarp();
 
         for (uint32_t b = 0u; b < n_in; ++b) {
-            const uint32_t a01 = s_a01[warp][b];
-            const uint32_t a23 = s_a23[warp][b];
+            const uint32_t a01 = __shfl_sync(0xFFFFFFFFu, reg_a01, (int)b);
+            const uint32_t a23 = __shfl_sync(0xFFFFFFFFu, reg_a23, (int)b);
             const uint32_t a0 = a01 & 0xFFFFu, a1 = a01 >> 16;
             const uint32_t a2 = a23 & 0xFFFFu, a3 = a23 >> 16;
 
-            // Burst 1 (Phase 8): 4x LDG.128 d_meta4[a0..a3] replaces 8x LDG.32 + 4x ballot_sync!
+            // Burst 1 (Phase 9): 4x LDG.128 d_meta4[a0..a3] with per-wave CL6 meta in .w!
             const uint4 mt0 = __ldg(&d_meta4_ev[a0]);
             const uint4 mt1 = __ldg(&d_meta4_ev[a1]);
             const uint4 mt2 = __ldg(&d_meta4_ev[a2]);
             const uint4 mt3 = (K_SPEC == 4) ? __ldg(&d_meta4_ev[a3]) : make_uint4(0u, 0u, 0u, 0u);
             const uint32_t bm0 = mt0.x, bm1 = mt1.x, bm2 = mt2.x, bm3 = mt3.x;
-            const uint32_t m0  = mt0.y, m1  = mt1.y, m2  = mt2.y, m3  = mt3.y;
             const uint32_t off0 = mt0.z, off1 = mt1.z, off2 = mt2.z, off3 = mt3.z;
+            const uint32_t w0 = mt0.w, w1 = mt1.w, w2 = mt2.w, w3 = mt3.w;
 
             const uint32_t m_ov  = (bm0 & bm1) | ((bm0 | bm1) & bm2) | ((bm0 | bm1 | bm2) & bm3);
             const uint32_t s_all = (bm0 | bm1 | bm2 | bm3) & ~m_ov;
@@ -2613,37 +2634,38 @@ __global__ void __launch_bounds__(256, 4) k_stage2_hybrid_p6_sm120(
             const uint4 *g2p = reinterpret_cast<const uint4*>(d_cl6g_ev_i8 + (size_t)a2 * CL6_STRIDE);
             const uint4 *g3p = reinterpret_cast<const uint4*>(d_cl6g_ev_i8 + (size_t)a3 * CL6_STRIDE);
 
-            const uint32_t ovf12   = (m0 | m1 | m2 | m3) & 0x0FFFu;
-            const uint32_t max_sum = (m0 >> 16) + (m1 >> 16) + (m2 >> 16) + (m3 >> 16);
+            const uint32_t ovf3 = (w0 | w1 | w2 | w3) & 7u;
+            const uint32_t cp0 = ((((w0 >>  8) & 255u) + ((w1 >>  8) & 255u) + ((w2 >>  8) & 255u) + ((w3 >>  8) & 255u)) > 256u) ? 1u : 0u;
+            const uint32_t cp1 = ((((w0 >> 16) & 255u) + ((w1 >> 16) & 255u) + ((w2 >> 16) & 255u) + ((w3 >> 16) & 255u)) > 256u) ? 2u : 0u;
+            const uint32_t cp2 = (((w0 >> 24) + (w1 >> 24) + (w2 >> 24) + (w3 >> 24)) > 256u) ? 4u : 0u;
+            const uint32_t meta6 = ovf3 | ((cp0 | cp1 | cp2) << 3);
 
             uint32_t a_0 = 0u, a_1 = 0u, a_2 = 0u, a_3 = 0u, a_4 = 0u, a_5 = 0u, a_6 = 0u, a_7 = 0u;
 
             auto do_pair_fast = [&](uint32_t px0, uint32_t px1, uint32_t px2, uint32_t px3,
                                     uint32_t pz0, uint32_t pz1, uint32_t pz2, uint32_t pz3,
-                                    uint32_t Kx, uint32_t Kz, bool need_clip,
+                                    uint32_t Kx, uint32_t Kz,
                                     uint32_t &r0, uint32_t &r1, uint32_t &r2, uint32_t &r3) {
                 int32_t sx0, sx1, sx2, sx3, sz0, sz1, sz2, sz3;
                 c_sumk_i8x4<K_SPEC>(px0, px1, px2, px3, sx0, sx1, sx2, sx3);
                 c_sumk_i8x4<K_SPEC>(pz0, pz1, pz2, pz3, sz0, sz1, sz2, sz3);
-                if (need_clip) {
-                    sx0 = neb_clip256(sx0); sx1 = neb_clip256(sx1); sx2 = neb_clip256(sx2); sx3 = neb_clip256(sx3);
-                    sz0 = neb_clip256(sz0); sz1 = neb_clip256(sz1); sz2 = neb_clip256(sz2); sz3 = neb_clip256(sz3);
-                }
                 r0 += ((uint32_t)sx0 ^ (Kx + 0u)) + ((uint32_t)sz0 ^ (Kz + 0u));
                 r1 += ((uint32_t)sx1 ^ (Kx + 1u)) + ((uint32_t)sz1 ^ (Kz + 1u));
                 r2 += ((uint32_t)sx2 ^ (Kx + 2u)) + ((uint32_t)sz2 ^ (Kz + 2u));
                 r3 += ((uint32_t)sx3 ^ (Kx + 3u)) + ((uint32_t)sz3 ^ (Kz + 3u));
             };
 
-            auto run_fast = [&](bool need_clip) {
+            if (__builtin_expect(meta6 == 0u, 1)) {
                 const uint4 w0_0 = __ldg(&g0p[lane]), w0_1 = __ldg(&g1p[lane]), w0_2 = __ldg(&g2p[lane]);
                 uint4 w0_3 = {0u, 0u, 0u, 0u}; if constexpr (K_SPEC == 4) w0_3 = __ldg(&g3p[lane]);
                 const uint4 w1_0 = __ldg(&g0p[32u + lane]), w1_1 = __ldg(&g1p[32u + lane]), w1_2 = __ldg(&g2p[32u + lane]);
                 uint4 w1_3 = {0u, 0u, 0u, 0u}; if constexpr (K_SPEC == 4) w1_3 = __ldg(&g3p[32u + lane]);
                 {
-                    const uint2 K = c_cl6_K[0][lane];
-                    do_pair_fast(w0_0.x, w0_1.x, w0_2.x, w0_3.x, w0_0.z, w0_1.z, w0_2.z, w0_3.z, K.x,      K.y,      need_clip, a_0, a_1, a_2, a_3);
-                    do_pair_fast(w0_0.y, w0_1.y, w0_2.y, w0_3.y, w0_0.w, w0_1.w, w0_2.w, w0_3.w, K.x + 4u, K.y + 4u, need_clip, a_4, a_5, a_6, a_7);
+                    const uint32_t ci = lane * 16u;
+                    const uint32_t K_lo = (lane < 3u) ? (7919u + ci) : (15798u + ci);
+                    const uint32_t K_hi = (lane < 2u) ? (7927u + ci) : (15806u + ci);
+                    do_pair_fast(w0_0.x, w0_1.x, w0_2.x, w0_3.x, w0_0.z, w0_1.z, w0_2.z, w0_3.z, K_lo,      K_hi,      a_0, a_1, a_2, a_3);
+                    do_pair_fast(w0_0.y, w0_1.y, w0_2.y, w0_3.y, w0_0.w, w0_1.w, w0_2.w, w0_3.w, K_lo + 4u, K_hi + 4u, a_4, a_5, a_6, a_7);
                 }
                 uint4 w2_0 = {0u, 0u, 0u, 0u}, w2_1 = {0u, 0u, 0u, 0u}, w2_2 = {0u, 0u, 0u, 0u}, w2_3 = {0u, 0u, 0u, 0u};
                 if (lane < 25u) {
@@ -2651,23 +2673,22 @@ __global__ void __launch_bounds__(256, 4) k_stage2_hybrid_p6_sm120(
                     if constexpr (K_SPEC == 4) w2_3 = __ldg(&g3p[64u + lane]);
                 }
                 {
-                    const uint2 K = c_cl6_K[1][lane];
-                    do_pair_fast(w1_0.x, w1_1.x, w1_2.x, w1_3.x, w1_0.z, w1_1.z, w1_2.z, w1_3.z, K.x,      K.y,      need_clip, a_0, a_1, a_2, a_3);
-                    do_pair_fast(w1_0.y, w1_1.y, w1_2.y, w1_3.y, w1_0.w, w1_1.w, w1_2.w, w1_3.w, K.x + 4u, K.y + 4u, need_clip, a_4, a_5, a_6, a_7);
+                    const uint32_t ci = 512u + lane * 16u;
+                    const uint32_t K_lo = (lane < 11u) ? (15798u + ci) : ((lane < 13u) ? (23077u + ci) : (30956u + ci));
+                    const uint32_t K_hi = (lane < 10u) ? (15806u + ci) : ((lane < 13u) ? (23085u + ci) : (30964u + ci));
+                    do_pair_fast(w1_0.x, w1_1.x, w1_2.x, w1_3.x, w1_0.z, w1_1.z, w1_2.z, w1_3.z, K_lo,      K_hi,      a_0, a_1, a_2, a_3);
+                    do_pair_fast(w1_0.y, w1_1.y, w1_2.y, w1_3.y, w1_0.w, w1_1.w, w1_2.w, w1_3.w, K_lo + 4u, K_hi + 4u, a_4, a_5, a_6, a_7);
                 }
                 if (lane < 25u) {
-                    const uint2 K = c_cl6_K[2][lane];
-                    do_pair_fast(w2_0.x, w2_1.x, w2_2.x, w2_3.x, w2_0.z, w2_1.z, w2_2.z, w2_3.z, K.x,      K.y,      need_clip, a_0, a_1, a_2, a_3);
-                    do_pair_fast(w2_0.y, w2_1.y, w2_2.y, w2_3.y, w2_0.w, w2_1.w, w2_2.w, w2_3.w, K.x + 4u, K.y + 4u, need_clip, a_4, a_5, a_6, a_7);
+                    const uint32_t ci = 1024u + lane * 16u;
+                    const uint32_t K_lo = (lane < 21u) ? (30956u + ci) : (46154u + ci);
+                    const uint32_t K_hi = K_lo + 8u;
+                    do_pair_fast(w2_0.x, w2_1.x, w2_2.x, w2_3.x, w2_0.z, w2_1.z, w2_2.z, w2_3.z, K_lo,      K_hi,      a_0, a_1, a_2, a_3);
+                    do_pair_fast(w2_0.y, w2_1.y, w2_2.y, w2_3.y, w2_0.w, w2_1.w, w2_2.w, w2_3.w, K_lo + 4u, K_hi + 4u, a_4, a_5, a_6, a_7);
                 }
-            };
-
-            if (__builtin_expect(ovf12 == 0u, 1)) {
-                if (__builtin_expect(max_sum <= 256u, 1)) run_fast(false);
-                else                                      run_fast(true);
             } else {
                 auto do_word_chk = [&](uint32_t p0, uint32_t p1, uint32_t p2, uint32_t p3,
-                                       uint32_t ci, uint32_t K0, bool chk,
+                                       uint32_t ci, uint32_t K0, bool chk, bool nc_w,
                                        uint32_t &r0, uint32_t &r1, uint32_t &r2, uint32_t &r3) {
                     int32_t s0, s1, s2, s3;
                     const uint32_t sen = chk
@@ -2686,10 +2707,11 @@ __global__ void __launch_bounds__(256, 4) k_stage2_hybrid_p6_sm120(
                         };
                         s0 = ex(ci + 0u); s1 = ex(ci + 1u); s2 = ex(ci + 2u); s3 = ex(ci + 3u);
                     }
-                    r0 += (uint32_t)neb_clip256(s0) ^ (K0 + 0u);
-                    r1 += (uint32_t)neb_clip256(s1) ^ (K0 + 1u);
-                    r2 += (uint32_t)neb_clip256(s2) ^ (K0 + 2u);
-                    r3 += (uint32_t)neb_clip256(s3) ^ (K0 + 3u);
+                    if (nc_w) { s0 = neb_clip256(s0); s1 = neb_clip256(s1); s2 = neb_clip256(s2); s3 = neb_clip256(s3); }
+                    r0 += (uint32_t)s0 ^ (K0 + 0u);
+                    r1 += (uint32_t)s1 ^ (K0 + 1u);
+                    r2 += (uint32_t)s2 ^ (K0 + 2u);
+                    r3 += (uint32_t)s3 ^ (K0 + 3u);
                 };
                 #pragma unroll 1
                 for (uint32_t w = 0u; w < 3u; ++w) {
@@ -2698,14 +2720,15 @@ __global__ void __launch_bounds__(256, 4) k_stage2_hybrid_p6_sm120(
                     const uint4 v0 = __ldg(&g0p[wi]), v1 = __ldg(&g1p[wi]), v2 = __ldg(&g2p[wi]);
                     uint4 v3 = {0u, 0u, 0u, 0u};
                     if constexpr (K_SPEC == 4) v3 = __ldg(&g3p[wi]);
-                    const bool chk = ((ovf12 >> (ci >> 7)) & 1u) != 0u;
+                    const bool chk  = ((meta6 >> w) & 1u) != 0u;
+                    const bool nc_w = chk || (((meta6 >> (w + 3u)) & 1u) != 0u);
                     const uint32_t K_lo = (ci < 48u) ? (7919u + ci) : (ci < 688u) ? (15798u + ci) : (ci < 720u) ? (23077u + ci) : (ci < 1360u) ? (30956u + ci) : (46154u + ci);
                     const uint32_t ci8 = ci + 8u;
                     const uint32_t K_hi = (ci8 < 40u) ? (7919u + ci8) : (ci8 < 680u) ? (15798u + ci8) : (ci8 < 720u) ? (23077u + ci8) : (ci8 < 1360u) ? (30956u + ci8) : (46154u + ci8);
-                    do_word_chk(v0.x, v1.x, v2.x, v3.x, ci +  0u, K_lo,      chk, a_0, a_1, a_2, a_3);
-                    do_word_chk(v0.y, v1.y, v2.y, v3.y, ci +  4u, K_lo + 4u, chk, a_4, a_5, a_6, a_7);
-                    do_word_chk(v0.z, v1.z, v2.z, v3.z, ci +  8u, K_hi,      chk, a_0, a_1, a_2, a_3);
-                    do_word_chk(v0.w, v1.w, v2.w, v3.w, ci + 12u, K_hi + 4u, chk, a_4, a_5, a_6, a_7);
+                    do_word_chk(v0.x, v1.x, v2.x, v3.x, ci +  0u, K_lo,      chk, nc_w, a_0, a_1, a_2, a_3);
+                    do_word_chk(v0.y, v1.y, v2.y, v3.y, ci +  4u, K_lo + 4u, chk, nc_w, a_4, a_5, a_6, a_7);
+                    do_word_chk(v0.z, v1.z, v2.z, v3.z, ci +  8u, K_hi,      chk, nc_w, a_0, a_1, a_2, a_3);
+                    do_word_chk(v0.w, v1.w, v2.w, v3.w, ci + 12u, K_hi + 4u, chk, nc_w, a_4, a_5, a_6, a_7);
                 }
             }
 
@@ -3253,7 +3276,7 @@ template <int K_SPEC>
 __device__ __forceinline__ void d_eval_cl6_u4_p6_sm75(
     uint32_t lane,
     uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3,
-    uint32_t ovf12, uint32_t max_sum,
+    uint32_t meta6, uint32_t k_one,
     const int8_t   *__restrict__ d_cl6g_i8,
     const int16_t  *__restrict__ d_cl6g_fb,
     uint32_t &a_0, uint32_t &a_1, uint32_t &a_2, uint32_t &a_3,
@@ -3267,24 +3290,18 @@ __device__ __forceinline__ void d_eval_cl6_u4_p6_sm75(
     a_0 = 0u; a_1 = 0u; a_2 = 0u; a_3 = 0u; a_4 = 0u; a_5 = 0u; a_6 = 0u; a_7 = 0u;
     auto do_pair_fast = [&](uint32_t px0, uint32_t px1, uint32_t px2, uint32_t px3,
                             uint32_t pz0, uint32_t pz1, uint32_t pz2, uint32_t pz3,
-                            uint32_t Kx, uint32_t Kz, bool nc,
+                            uint32_t Kx, uint32_t Kz,
                             uint32_t &r0, uint32_t &r1, uint32_t &r2, uint32_t &r3) {
-        int32_t s0, s1, s2, s3;
-        c_sumk_i8x4<K_SPEC>(px0, px1, px2, px3, s0, s1, s2, s3);
-        if (nc) { s0 = neb_clip256(s0); s1 = neb_clip256(s1); s2 = neb_clip256(s2); s3 = neb_clip256(s3); }
-        r0 += (uint32_t)s0 ^ (Kx + 0u);
-        r1 += (uint32_t)s1 ^ (Kx + 1u);
-        r2 += (uint32_t)s2 ^ (Kx + 2u);
-        r3 += (uint32_t)s3 ^ (Kx + 3u);
-        c_sumk_i8x4<K_SPEC>(pz0, pz1, pz2, pz3, s0, s1, s2, s3);
-        if (nc) { s0 = neb_clip256(s0); s1 = neb_clip256(s1); s2 = neb_clip256(s2); s3 = neb_clip256(s3); }
-        r0 += (uint32_t)s0 ^ (Kz + 0u);
-        r1 += (uint32_t)s1 ^ (Kz + 1u);
-        r2 += (uint32_t)s2 ^ (Kz + 2u);
-        r3 += (uint32_t)s3 ^ (Kz + 3u);
+        int32_t sx0, sx1, sx2, sx3, sz0, sz1, sz2, sz3;
+        c_sumk_i8x4<K_SPEC>(px0, px1, px2, px3, sx0, sx1, sx2, sx3);
+        c_sumk_i8x4<K_SPEC>(pz0, pz1, pz2, pz3, sz0, sz1, sz2, sz3);
+        r0 += ((uint32_t)sx0 ^ Kx)                         + ((uint32_t)sz0 ^ Kz);
+        r1 += ((uint32_t)sx1 ^ c_add_imad(Kx, 1u, k_one)) + ((uint32_t)sz1 ^ c_add_imad(Kz, 1u, k_one));
+        r2 += ((uint32_t)sx2 ^ c_add_imad(Kx, 2u, k_one)) + ((uint32_t)sz2 ^ c_add_imad(Kz, 2u, k_one));
+        r3 += ((uint32_t)sx3 ^ c_add_imad(Kx, 3u, k_one)) + ((uint32_t)sz3 ^ c_add_imad(Kz, 3u, k_one));
     };
-    auto do_chk = [&](uint32_t p0, uint32_t p1, uint32_t p2, uint32_t p3, uint32_t ci, uint32_t K0, bool chk,
-                      uint32_t &r0, uint32_t &r1, uint32_t &r2, uint32_t &r3) {
+    auto do_chk = [&](uint32_t p0, uint32_t p1, uint32_t p2, uint32_t p3, uint32_t ci, uint32_t K0,
+                      bool chk, bool nc_w, uint32_t &r0, uint32_t &r1, uint32_t &r2, uint32_t &r3) {
         int32_t s0, s1, s2, s3;
         const uint32_t sen = chk
             ? (c_has_sentinel_i8x4(p0) | c_has_sentinel_i8x4(p1) | c_has_sentinel_i8x4(p2)
@@ -3302,45 +3319,48 @@ __device__ __forceinline__ void d_eval_cl6_u4_p6_sm75(
             };
             s0 = ex(ci); s1 = ex(ci + 1u); s2 = ex(ci + 2u); s3 = ex(ci + 3u);
         }
-        r0 += (uint32_t)neb_clip256(s0) ^ (K0 + 0u);
-        r1 += (uint32_t)neb_clip256(s1) ^ (K0 + 1u);
-        r2 += (uint32_t)neb_clip256(s2) ^ (K0 + 2u);
-        r3 += (uint32_t)neb_clip256(s3) ^ (K0 + 3u);
+        if (nc_w) { s0 = neb_clip256(s0); s1 = neb_clip256(s1); s2 = neb_clip256(s2); s3 = neb_clip256(s3); }
+        r0 += (uint32_t)s0 ^ (K0 + 0u);
+        r1 += (uint32_t)s1 ^ (K0 + 1u);
+        r2 += (uint32_t)s2 ^ (K0 + 2u);
+        r3 += (uint32_t)s3 ^ (K0 + 3u);
     };
-    auto run_fast = [&](bool nc) {
+    if (__builtin_expect(meta6 == 0u, 1)) {
         const uint4 w0_0 = __ldg(&g0p[lane]), w0_1 = __ldg(&g1p[lane]), w0_2 = __ldg(&g2p[lane]);
         uint4 w0_3 = {0u,0u,0u,0u}; if constexpr (K_SPEC == 4) w0_3 = __ldg(&g3p[lane]);
         const uint4 w1_0 = __ldg(&g0p[32u + lane]), w1_1 = __ldg(&g1p[32u + lane]);
         uint4 w1_2 = {0u,0u,0u,0u}, w1_3 = {0u,0u,0u,0u};
         {
-            const uint2 K = c_cl6_K[0][lane];
-            do_pair_fast(w0_0.x, w0_1.x, w0_2.x, w0_3.x, w0_0.z, w0_1.z, w0_2.z, w0_3.z, K.x,      K.y,      nc, a_0, a_1, a_2, a_3);
+            const uint32_t ci = lane * 16u;
+            const uint32_t K_lo = (lane < 3u) ? (7919u + ci) : (15798u + ci);
+            const uint32_t K_hi = (lane < 2u) ? (7927u + ci) : (15806u + ci);
+            do_pair_fast(w0_0.x, w0_1.x, w0_2.x, w0_3.x, w0_0.z, w0_1.z, w0_2.z, w0_3.z, K_lo,      K_hi,      a_0, a_1, a_2, a_3);
             w1_2 = __ldg(&g2p[32u + lane]);
             if constexpr (K_SPEC == 4) w1_3 = __ldg(&g3p[32u + lane]);
-            do_pair_fast(w0_0.y, w0_1.y, w0_2.y, w0_3.y, w0_0.w, w0_1.w, w0_2.w, w0_3.w, K.x + 4u, K.y + 4u, nc, a_4, a_5, a_6, a_7);
+            do_pair_fast(w0_0.y, w0_1.y, w0_2.y, w0_3.y, w0_0.w, w0_1.w, w0_2.w, w0_3.w, K_lo + 4u, K_hi + 4u, a_4, a_5, a_6, a_7);
         }
         uint4 w2_0 = {0u,0u,0u,0u}, w2_1 = {0u,0u,0u,0u}, w2_2 = {0u,0u,0u,0u}, w2_3 = {0u,0u,0u,0u};
         if (lane < 25u) {
             w2_0 = __ldg(&g0p[64u + lane]); w2_1 = __ldg(&g1p[64u + lane]);
         }
         {
-            const uint2 K = c_cl6_K[1][lane];
-            do_pair_fast(w1_0.x, w1_1.x, w1_2.x, w1_3.x, w1_0.z, w1_1.z, w1_2.z, w1_3.z, K.x,      K.y,      nc, a_0, a_1, a_2, a_3);
+            const uint32_t ci = 512u + lane * 16u;
+            const uint32_t K_lo = (lane < 11u) ? (15798u + ci) : ((lane < 13u) ? (23077u + ci) : (30956u + ci));
+            const uint32_t K_hi = (lane < 10u) ? (15806u + ci) : ((lane < 13u) ? (23085u + ci) : (30964u + ci));
+            do_pair_fast(w1_0.x, w1_1.x, w1_2.x, w1_3.x, w1_0.z, w1_1.z, w1_2.z, w1_3.z, K_lo,      K_hi,      a_0, a_1, a_2, a_3);
             if (lane < 25u) {
                 w2_2 = __ldg(&g2p[64u + lane]);
                 if constexpr (K_SPEC == 4) w2_3 = __ldg(&g3p[64u + lane]);
             }
-            do_pair_fast(w1_0.y, w1_1.y, w1_2.y, w1_3.y, w1_0.w, w1_1.w, w1_2.w, w1_3.w, K.x + 4u, K.y + 4u, nc, a_4, a_5, a_6, a_7);
+            do_pair_fast(w1_0.y, w1_1.y, w1_2.y, w1_3.y, w1_0.w, w1_1.w, w1_2.w, w1_3.w, K_lo + 4u, K_hi + 4u, a_4, a_5, a_6, a_7);
         }
         if (lane < 25u) {
-            const uint2 K = c_cl6_K[2][lane];
-            do_pair_fast(w2_0.x, w2_1.x, w2_2.x, w2_3.x, w2_0.z, w2_1.z, w2_2.z, w2_3.z, K.x,      K.y,      nc, a_0, a_1, a_2, a_3);
-            do_pair_fast(w2_0.y, w2_1.y, w2_2.y, w2_3.y, w2_0.w, w2_1.w, w2_2.w, w2_3.w, K.x + 4u, K.y + 4u, nc, a_4, a_5, a_6, a_7);
+            const uint32_t ci = 1024u + lane * 16u;
+            const uint32_t K_lo = (lane < 21u) ? (30956u + ci) : (46154u + ci);
+            const uint32_t K_hi = K_lo + 8u;
+            do_pair_fast(w2_0.x, w2_1.x, w2_2.x, w2_3.x, w2_0.z, w2_1.z, w2_2.z, w2_3.z, K_lo,      K_hi,      a_0, a_1, a_2, a_3);
+            do_pair_fast(w2_0.y, w2_1.y, w2_2.y, w2_3.y, w2_0.w, w2_1.w, w2_2.w, w2_3.w, K_lo + 4u, K_hi + 4u, a_4, a_5, a_6, a_7);
         }
-    };
-    if (__builtin_expect(ovf12 == 0u, 1)) {
-        if (__builtin_expect(max_sum <= 256u, 1)) run_fast(false);
-        else                                      run_fast(true);
     } else {
         #pragma unroll 1
         for (uint32_t w = 0u; w < 3u; ++w) {
@@ -3348,14 +3368,15 @@ __device__ __forceinline__ void d_eval_cl6_u4_p6_sm75(
             const uint32_t wi = w * 32u + lane, ci = wi * 16u;
             const uint4 v0 = __ldg(&g0p[wi]), v1 = __ldg(&g1p[wi]), v2 = __ldg(&g2p[wi]);
             uint4 v3 = {0u,0u,0u,0u}; if constexpr (K_SPEC == 4) v3 = __ldg(&g3p[wi]);
-            const bool chk = ((ovf12 >> (ci >> 7)) & 1u) != 0u;
+            const bool chk  = ((meta6 >> w) & 1u) != 0u;
+            const bool nc_w = chk || (((meta6 >> (w + 3u)) & 1u) != 0u);
             const uint32_t K_lo = (ci < 48u) ? (7919u + ci) : (ci < 688u) ? (15798u + ci) : (ci < 720u) ? (23077u + ci) : (ci < 1360u) ? (30956u + ci) : (46154u + ci);
             const uint32_t ci8 = ci + 8u;
             const uint32_t K_hi = (ci8 < 40u) ? (7919u + ci8) : (ci8 < 680u) ? (15798u + ci8) : (ci8 < 720u) ? (23077u + ci8) : (ci8 < 1360u) ? (30956u + ci8) : (46154u + ci8);
-            do_chk(v0.x, v1.x, v2.x, v3.x, ci +  0u, K_lo,      chk, a_0, a_1, a_2, a_3);
-            do_chk(v0.y, v1.y, v2.y, v3.y, ci +  4u, K_lo + 4u, chk, a_4, a_5, a_6, a_7);
-            do_chk(v0.z, v1.z, v2.z, v3.z, ci +  8u, K_hi,      chk, a_0, a_1, a_2, a_3);
-            do_chk(v0.w, v1.w, v2.w, v3.w, ci + 12u, K_hi + 4u, chk, a_4, a_5, a_6, a_7);
+            do_chk(v0.x, v1.x, v2.x, v3.x, ci +  0u, K_lo,      chk, nc_w, a_0, a_1, a_2, a_3);
+            do_chk(v0.y, v1.y, v2.y, v3.y, ci +  4u, K_lo + 4u, chk, nc_w, a_4, a_5, a_6, a_7);
+            do_chk(v0.z, v1.z, v2.z, v3.z, ci +  8u, K_hi,      chk, nc_w, a_0, a_1, a_2, a_3);
+            do_chk(v0.w, v1.w, v2.w, v3.w, ci + 12u, K_hi + 4u, chk, nc_w, a_4, a_5, a_6, a_7);
         }
     }
 }
@@ -3419,8 +3440,8 @@ __global__ void __launch_bounds__(256, 4) k_stage2_hybrid_p6_sm75(
             const uint4 mt2 = __ldg(&d_meta4_ev[a2]);
             const uint4 mt3 = (K_SPEC == 4) ? __ldg(&d_meta4_ev[a3]) : make_uint4(0u, 0u, 0u, 0u);
             const uint32_t bm0 = mt0.x, bm1 = mt1.x, bm2 = mt2.x, bm3 = mt3.x;
-            const uint32_t m0  = mt0.y, m1  = mt1.y, m2  = mt2.y, m3  = mt3.y;
             const uint32_t off0 = mt0.z, off1 = mt1.z, off2 = mt2.z, off3 = mt3.z;
+            const uint32_t w0 = mt0.w, w1 = mt1.w, w2 = mt2.w, w3 = mt3.w;
 
             const uint32_t m_ov  = (bm0 & bm1) | ((bm0 | bm1) & bm2) | ((bm0 | bm1 | bm2) & bm3);
             const uint32_t s_all = (bm0 | bm1 | bm2 | bm3) & ~m_ov;
@@ -3446,13 +3467,32 @@ __global__ void __launch_bounds__(256, 4) k_stage2_hybrid_p6_sm75(
                 s_sidx[warp][rk] = ridx;
             }
 
-            const uint32_t ovf12   = (m0 | m1 | m2 | m3) & 0x0FFFu;
-            const uint32_t max_sum = (m0 >> 16) + (m1 >> 16) + (m2 >> 16) + (m3 >> 16);
+            const uint32_t ovf3 = (w0 | w1 | w2 | w3) & 7u;
+            const uint32_t cp0 = ((((w0 >>  8) & 255u) + ((w1 >>  8) & 255u) + ((w2 >>  8) & 255u) + ((w3 >>  8) & 255u)) > 256u) ? 1u : 0u;
+            const uint32_t cp1 = ((((w0 >> 16) & 255u) + ((w1 >> 16) & 255u) + ((w2 >> 16) & 255u) + ((w3 >> 16) & 255u)) > 256u) ? 2u : 0u;
+            const uint32_t cp2 = (((w0 >> 24) + (w1 >> 24) + (w2 >> 24) + (w3 >> 24)) > 256u) ? 4u : 0u;
+            const uint32_t meta6 = ovf3 | ((cp0 | cp1 | cp2) << 3);
+
             uint32_t a_0 = 0u, a_1 = 0u, a_2 = 0u, a_3 = 0u, a_4 = 0u, a_5 = 0u, a_6 = 0u, a_7 = 0u;
-            d_eval_cl6_u4_p6_sm75<K_SPEC>(lane, a0, a1, a2, a3, ovf12, max_sum, d_cl6g_ev_i8, d_cl6g_ev_fb,
+            d_eval_cl6_u4_p6_sm75<K_SPEC>(lane, a0, a1, a2, a3, meta6, k_one, d_cl6g_ev_i8, d_cl6g_ev_fb,
                                           a_0, a_1, a_2, a_3, a_4, a_5, a_6, a_7);
 
-            // Burst 2: Issue d_l5in_p8 inside m_ov before c_osum_popc ALU & upk (keeps sm_75 at 0 B spill!)
+            // Burst 2 (Phase 9): Issue d_l5in_p8 BEFORE 7-shfl butterfly AND BEFORE compacted s_sidx loop!
+            uint2 q0 = {0u, 0u}, q1 = {0u, 0u}, q2 = {0u, 0u}, q3 = {0u, 0u};
+            uint32_t r0 = 0u, r1 = 0u, r2 = 0u, r3 = 0u;
+            if (m_ov) {
+                const uint2 *u2_0 = reinterpret_cast<const uint2*>(d_l5in_ev_p8 + (size_t)a0 * 96u);
+                const uint2 *u2_1 = reinterpret_cast<const uint2*>(d_l5in_ev_p8 + (size_t)a1 * 96u);
+                const uint2 *u2_2 = reinterpret_cast<const uint2*>(d_l5in_ev_p8 + (size_t)a2 * 96u);
+                const uint2 *u2_3 = reinterpret_cast<const uint2*>(d_l5in_ev_p8 + (size_t)a3 * 96u);
+                q0 = __ldg(&u2_0[lane]); q1 = __ldg(&u2_1[lane]); q2 = __ldg(&u2_2[lane]);
+                if constexpr (K_SPEC == 4) q3 = __ldg(&u2_3[lane]);
+                r0 = __ldg(&d_l5in_ev_p8[(size_t)a0 * 96u + 64u + lane]);
+                r1 = __ldg(&d_l5in_ev_p8[(size_t)a1 * 96u + 64u + lane]);
+                r2 = __ldg(&d_l5in_ev_p8[(size_t)a2 * 96u + 64u + lane]);
+                if constexpr (K_SPEC == 4) r3 = __ldg(&d_l5in_ev_p8[(size_t)a3 * 96u + 64u + lane]);
+            }
+
             const uint32_t b0 = lane & 1u;
             uint32_t bf0 = (b0 ? a_1 : a_0) + __shfl_xor_sync(0xFFFFFFFFu, b0 ? a_0 : a_1, 1);
             uint32_t bf1 = (b0 ? a_3 : a_2) + __shfl_xor_sync(0xFFFFFFFFu, b0 ? a_2 : a_3, 1);
@@ -3478,17 +3518,6 @@ __global__ void __launch_bounds__(256, 4) k_stage2_hybrid_p6_sm75(
             }
 
             if (m_ov) {
-                const uint2 *u2_0 = reinterpret_cast<const uint2*>(d_l5in_ev_p8 + (size_t)a0 * 96u);
-                const uint2 *u2_1 = reinterpret_cast<const uint2*>(d_l5in_ev_p8 + (size_t)a1 * 96u);
-                const uint2 *u2_2 = reinterpret_cast<const uint2*>(d_l5in_ev_p8 + (size_t)a2 * 96u);
-                const uint2 *u2_3 = reinterpret_cast<const uint2*>(d_l5in_ev_p8 + (size_t)a3 * 96u);
-                const uint2 q0 = __ldg(&u2_0[lane]), q1 = __ldg(&u2_1[lane]), q2 = __ldg(&u2_2[lane]);
-                const uint2 q3 = (K_SPEC == 4) ? __ldg(&u2_3[lane]) : make_uint2(0u, 0u);
-                const uint32_t r0 = __ldg(&d_l5in_ev_p8[(size_t)a0 * 96u + 64u + lane]);
-                const uint32_t r1 = __ldg(&d_l5in_ev_p8[(size_t)a1 * 96u + 64u + lane]);
-                const uint32_t r2 = __ldg(&d_l5in_ev_p8[(size_t)a2 * 96u + 64u + lane]);
-                const uint32_t r3 = (K_SPEC == 4) ? __ldg(&d_l5in_ev_p8[(size_t)a3 * 96u + 64u + lane]) : 0u;
-
                 const uint32_t o_cnt = (uint32_t)__popc(m_ov);
                 const uint32_t o_sum = c_osum_popc(m_ov);
                 uint32_t acc0 = -(o_cnt * (24u * (lane + 39595u) + 8832u) + o_sum * 18432u);
@@ -4280,6 +4309,7 @@ struct SlotGpu {
     uint32_t *d_b_single = nullptr;
     uint32_t *d_b_d5m = nullptr;
     uint32_t *d_b_cl6_meta = nullptr;
+    uint32_t *d_b_cl6_wmeta = nullptr;
     int8_t   *d_b_l5d = nullptr;
     uint32_t *d_b_cl6m = nullptr;
     uint32_t *d_b_l5in_p4 = nullptr;
@@ -4416,7 +4446,7 @@ static bool init_slot_gpu(SlotGpu &sg, uint32_t N, const uint8_t *vals, const ui
                                    + align256((size_t)MAX_M_COMB * 32u * 8u * sizeof(uint32_t))
                                    + align256((size_t)MAX_M_COMB * sizeof(uint4));
     CK(cudaMalloc(&sg.d_hot_arena,   off_l4cap));
-    CK(cudaMalloc(&sg.d_build_arena, off));
+    CK(cudaMalloc(&sg.d_build_arena, off + align256((size_t)MAX_M_COMB * sizeof(uint32_t))));
     sg.hot_total_bytes = off_l4cap;
     sg.hot_pin_bytes   = small_l2 ? off_cl6i8 : off_cl6m;
     sg.d_single        = reinterpret_cast<uint32_t*>(sg.d_hot_arena + off_single);
@@ -4432,6 +4462,7 @@ static bool init_slot_gpu(SlotGpu &sg, uint32_t N, const uint8_t *vals, const ui
     sg.d_b_single      = reinterpret_cast<uint32_t*>(sg.d_build_arena + off_single);
     sg.d_b_d5m         = reinterpret_cast<uint32_t*>(sg.d_build_arena + off_d5m);
     sg.d_b_cl6_meta    = reinterpret_cast<uint32_t*>(sg.d_build_arena + off_cl6meta);
+    sg.d_b_cl6_wmeta   = reinterpret_cast<uint32_t*>(sg.d_build_arena + off);
     sg.d_b_l5d         = reinterpret_cast<int8_t*>  (sg.d_build_arena + off_l5d);
     sg.d_b_cl6g_i8     = reinterpret_cast<int8_t*>  (sg.d_build_arena + off_cl6i8);
     sg.d_b_cl6m        = reinterpret_cast<uint32_t*>(sg.d_build_arena + off_cl6m);
@@ -4555,21 +4586,6 @@ static CombinedEngine *comb_init_common(
 
     CK(cudaMemcpyToSymbol(c_D0,    e->h_D0,    32));
     CK(cudaMemcpyToSymbol(c_D0_L4, e->h_D0_L4, 32));
-    {
-        uint2 h_cl6_K[3][32];
-        for (uint32_t lane = 0u; lane < 32u; ++lane) {
-            const uint32_t ci0 = lane * 16u;
-            h_cl6_K[0][lane] = make_uint2((lane < 3u) ? (7919u + ci0) : (15798u + ci0),
-                                          (lane < 2u) ? (7927u + ci0) : (15806u + ci0));
-            const uint32_t ci1 = 512u + lane * 16u;
-            h_cl6_K[1][lane] = make_uint2((lane < 11u) ? (15798u + ci1) : ((lane < 13u) ? (23077u + ci1) : (30956u + ci1)),
-                                          (lane < 10u) ? (15806u + ci1) : ((lane < 13u) ? (23085u + ci1) : (30964u + ci1)));
-            const uint32_t ci2 = 1024u + lane * 16u;
-            const uint32_t k2_lo = (lane < 21u) ? (30956u + ci2) : (46154u + ci2);
-            h_cl6_K[2][lane] = make_uint2(k2_lo, k2_lo + 8u);
-        }
-        CK(cudaMemcpyToSymbol(c_cl6_K, h_cl6_K, sizeof(h_cl6_K)));
-    }
 
     // Set preferred SMEM/L1 carveout per kernel so SMEM fits at full occupancy without starving L1 cache:
     // - Turing sm_75 (96 KB L1+SMEM): carve=66 -> 64 KB SMEM / 32 KB L1 (4 blk/SM)
@@ -4814,7 +4830,7 @@ double comb_build_slot_gpu(
         sg.N, MAX_M_COMB, sg.d_vals, sg.d_labs, sg.d_model_w,
         sg.d_active_cnt, sg.d_act_bits, sg.d_act_bytes, sg.d_aid, sg.d_b_single,
         sg.d_b_d5m, sg.d_b_cl6_meta, sg.d_b_l5d, sg.d_b_l5in_p4, sg.d_b_l5in_p8,
-        sg.d_b_cl6m, sg.d_b_cl6g_i8, sg.d_cl6g, sg.d_slot_stats);
+        sg.d_b_cl6m, sg.d_b_cl6g_i8, sg.d_cl6g, sg.d_slot_stats, sg.d_b_cl6_wmeta);
     CK(cudaGetLastError());
 
     CK(cudaMemcpyAsync(e->h_build_pinned, sg.d_active_cnt, sizeof(uint32_t), cudaMemcpyDeviceToHost, e->stream));
@@ -4871,7 +4887,7 @@ double comb_build_slot_gpu(
         CK(cudaMemcpyAsync(sg.d_cl6_meta, sg.d_b_cl6_meta, sz_cl6meta, cudaMemcpyDeviceToDevice, e->stream));
         CK(cudaMemcpyAsync(sg.d_l5d,      sg.d_b_l5d,      sz_l5d,     cudaMemcpyDeviceToDevice, e->stream));
         k_scan_l4_off<<<1, 256, 0, e->stream>>>(M, sg.d_d5m, sg.d_l4_row_off);
-        k_pack_meta4<<<(M + 255u) / 256u, 256, 0, e->stream>>>(M, sg.d_d5m, sg.d_cl6_meta, sg.d_l4_row_off, sg.d_meta4);
+        k_pack_meta4<<<(M + 255u) / 256u, 256, 0, e->stream>>>(M, sg.d_d5m, sg.d_cl6_meta, sg.d_l4_row_off, sg.d_b_cl6_wmeta, sg.d_meta4);
         k_build_l4_rows<<<M, 256, 0, e->stream>>>(sg.d_d5m, sg.d_l5d, sg.d_b_l5in_p4, sg.d_l4_row_off, sg.d_l4_row);
         CK(cudaGetLastError());
         if (e->small_l2) {
