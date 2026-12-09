@@ -1,60 +1,63 @@
 {
     "schema":  "pqminer.release.v1",
-    "tag":  "v4.2.0-p13-all",
-    "title":  "PQminer v4.2.0-p13-all — 64-Reg Zero-Spill Stage-1 \u0026 hybrid43 (k0\u003c=4, k1\u003c=3)",
-    "code_commit":  "d1a29de06c4ef6a30d3a374a2bab462725ed000ce0662bf4b72d2d6eeb1a6b8c",
-    "published_at":  "2026-12-09T20:08:38Z",
+    "tag":  "v4.3.0-p14-all",
+    "title":  "PQminer v4.3.0-p14-all - Stage-1 50/50 Pipe Balance \u0026 Empirical Knapsack Pruning",
+    "code_commit":  "99921515b568034a92de2f4091e65163eff435df48843473e5cc210100f02f47",
+    "published_at":  "2026-12-09T23:41:01Z",
     "fork_height":  30420,
     "default_elec_usd_kwh":  0,
     "gpu_profiles_count":  37,
     "benchmarks":  {
-                       "rtx5070ti":  {
-                                         "hybrid43_eff_mhs":  265.696,
-                                         "hybrid43_raw_mhs":  2497.45,
-                                         "hybrid33_eff_mhs":  252.899,
-                                         "hybrid42_eff_mhs":  239.807,
-                                         "cross_l_eff_mhs":  228.062,
-                                         "live_h30728_eff_mhs":  316.13
-                                     },
                        "rtx2080_sm75":  {
-                                            "hybrid33_eff_mhs":  66.873,
-                                            "hybrid43_eff_mhs":  65.416,
-                                            "hybrid42_eff_mhs":  62.295,
-                                            "live_lut23_eff_mhs":  233.37
-                                        }
+                                            "hybrid42_eff_mhs":  69.64,
+                                            "hybrid43_eff_mhs":  72.224,
+                                            "lut23_eff_mhs":  57.513,
+                                            "lut11_raw_mhs":  7065.04,
+                                            "hybrid33_eff_mhs":  75.045,
+                                            "live_h30944_hybrid42_eff_mhs":  69.35
+                                        },
+                       "rtx5070ti":  {
+                                         "hybrid42_eff_mhs":  234.772,
+                                         "live_h30929_lut23_eff_mhs":  545.55,
+                                         "hybrid33_eff_mhs":  252.745,
+                                         "lut23_raw_mhs":  13505.6,
+                                         "lut23_eff_mhs":  158.99,
+                                         "lut11_raw_mhs":  14353.82,
+                                         "hybrid43_eff_mhs":  268.846
+                                     }
                    },
     "auto_update_cmd":  "curl -fsSL https://raw.githubusercontent.com/nhatanh6900/PQminer/main/scripts/auto_update.sh | bash -s -- --apply --restart",
     "auto_update_cmd_linux":  "curl -fsSL https://raw.githubusercontent.com/nhatanh6900/PQminer/main/scripts/auto_update.sh | bash -s -- --apply --restart",
     "auto_update_cmd_win":  "irm https://raw.githubusercontent.com/nhatanh6900/PQminer/main/scripts/auto_update.ps1 -OutFile auto_update.ps1; powershell -ExecutionPolicy Bypass -File .\\auto_update.ps1 -Apply",
-    "hiveos_custom_url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.2.0-p13-all/PQminer-Release-v4.2.0-p13-all-HiveOS.tar.gz",
+    "hiveos_custom_url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.3.0-p14-all/PQminer-Release-v4.3.0-p14-all-HiveOS.tar.gz",
     "assets":  {
                    "linux_x64":  {
-                                     "name":  "PQminer-Release-v4.2.0-p13-all-Linux-x64.tar.gz",
-                                     "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.2.0-p13-all/PQminer-Release-v4.2.0-p13-all-Linux-x64.tar.gz",
-                                     "sha256":  "237e4b1dd70ca199733b70148cf6bd4afc1c07ecf3a470d8a5d3e48f82359041",
-                                     "size":  6126805
+                                     "name":  "PQminer-Release-v4.3.0-p14-all-Linux-x64.tar.gz",
+                                     "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.3.0-p14-all/PQminer-Release-v4.3.0-p14-all-Linux-x64.tar.gz",
+                                     "sha256":  "ff103e5ada70b0ff67ac1bdcf0b9af865ae5c0f6d016718728961d0ec031f763",
+                                     "size":  6135275
                                  },
                    "hiveos":  {
-                                  "name":  "PQminer-Release-v4.2.0-p13-all-HiveOS.tar.gz",
-                                  "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.2.0-p13-all/PQminer-Release-v4.2.0-p13-all-HiveOS.tar.gz",
-                                  "sha256":  "9b9f62431fdd388b665f29c26f64256d46f68d825d30ac4f7d13c58e063901af",
-                                  "size":  6117474
+                                  "name":  "PQminer-Release-v4.3.0-p14-all-HiveOS.tar.gz",
+                                  "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.3.0-p14-all/PQminer-Release-v4.3.0-p14-all-HiveOS.tar.gz",
+                                  "sha256":  "0c72abe41c2e9e2a32be8d366fc3a6279cc5c997e2503ec66c9ba36f70f3b6df",
+                                  "size":  6127662
                               },
                    "source":  {
-                                  "name":  "PQminer-Release-v4.2.0-p13-all-Source.tar.gz",
-                                  "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.2.0-p13-all/PQminer-Release-v4.2.0-p13-all-Source.tar.gz",
-                                  "sha256":  "92255e829c1ef29112ee95fd09b8bae28652e78fbe8db640cb05ad63ce81c090",
-                                  "size":  303205
+                                  "name":  "PQminer-Release-v4.3.0-p14-all-Source.tar.gz",
+                                  "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.3.0-p14-all/PQminer-Release-v4.3.0-p14-all-Source.tar.gz",
+                                  "sha256":  "8984124c72dedc681da0665922efa6f984e27554d63916c0ca7a2bee0febe6d3",
+                                  "size":  306574
                               },
                    "sha256sums":  {
                                       "name":  "SHA256SUMS.txt",
-                                      "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.2.0-p13-all/SHA256SUMS.txt"
+                                      "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.3.0-p14-all/SHA256SUMS.txt"
                                   },
                    "win64":  {
-                                 "name":  "PQminer-Release-v4.2.0-p13-all-Win64.zip",
-                                 "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.2.0-p13-all/PQminer-Release-v4.2.0-p13-all-Win64.zip",
-                                 "sha256":  "fe05f905a34b3af884bdc0b84f9919849f5f8981d9912f27c019d7ddd712ccb5",
-                                 "size":  5675096
+                                 "name":  "PQminer-Release-v4.3.0-p14-all-Win64.zip",
+                                 "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.3.0-p14-all/PQminer-Release-v4.3.0-p14-all-Win64.zip",
+                                 "sha256":  "bcd3347a4f8eff1c66295649817870af7a16d0b564cc175e30768138076b0986",
+                                 "size":  5683948
                              }
                }
 }
