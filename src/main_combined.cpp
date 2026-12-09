@@ -349,11 +349,6 @@ static void pearl_resume() {
     if (g_pearl_pid > 0 && (g_pearl_paused.exchange(false) || g_in_atexit.load())) kill(-g_pearl_pid, SIGCONT);
 }
 
-static void pearl_resume_atexit() {
-    g_in_atexit.store(true);
-    pearl_resume();
-}
-
 static void pearl_stop_child() {
     if (g_pearl_pid > 0) {
         kill(-g_pearl_pid, SIGCONT);
@@ -377,10 +372,279 @@ static bool pearl_spawn(const std::string &cmd) {
 }
 #endif
 
+static void pearl_resume_atexit() {
+    g_in_atexit.store(true);
+    pearl_resume();
+}
+
 // ============================================================================
-// Portable TLS Client Socket (OpenSSL on Linux)
+// Portable TLS/TCP Client Socket (Schannel on Windows, OpenSSL on Linux)
 // ============================================================================
-#ifndef _WIN32
+#ifdef _WIN32
+static SOCKET connect_tcp_win(const std::string &host, int port) {
+    struct addrinfo hints{}, *res = nullptr;
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    char port_s[16];
+    snprintf(port_s, sizeof(port_s), "%d", port);
+    if (getaddrinfo(host.c_str(), port_s, &hints, &res) != 0) return INVALID_SOCKET;
+    SOCKET fd = INVALID_SOCKET;
+    for (struct addrinfo *p = res; p; p = p->ai_next) {
+        fd = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
+        if (fd == INVALID_SOCKET) continue;
+        DWORD tv_ms = 10000;
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tv_ms, sizeof(tv_ms));
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, (const char*)&tv_ms, sizeof(tv_ms));
+        if (connect(fd, p->ai_addr, (int)p->ai_addrlen) == 0) break;
+        closesocket(fd); fd = INVALID_SOCKET;
+    }
+    freeaddrinfo(res);
+    if (fd != INVALID_SOCKET) {
+        BOOL one = TRUE;
+        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (const char*)&one, sizeof(one));
+        setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, (const char*)&one, sizeof(one));
+    }
+    return fd;
+}
+
+struct TlsSock {
+    SOCKET sock = INVALID_SOCKET;
+    CredHandle cred{};
+    CtxtHandle ctx{};
+    bool has_cred = false;
+    bool has_ctx = false;
+    bool use_tls = true;
+    SecPkgContext_StreamSizes sizes{};
+    std::vector<uint8_t> enc_buf;
+    std::vector<uint8_t> dec_buf;
+    uint32_t last_err = 0;
+
+    static bool send_raw(SOCKET s, const uint8_t *p, size_t n) {
+        size_t off = 0;
+        while (off < n) {
+            int k = send(s, (const char*)(p + off), (int)(n - off), 0);
+            if (k <= 0) return false;
+            off += (size_t)k;
+        }
+        return true;
+    }
+
+    bool connect_sock(void*, const std::string &host, int port, bool tls, bool &tcp_ok) {
+        tcp_ok = false;
+        last_err = 0;
+        use_tls = tls;
+        sock = connect_tcp_win(host, port);
+        if (sock == INVALID_SOCKET) { last_err = (uint32_t)WSAGetLastError(); return false; }
+        tcp_ok = true;
+        if (!tls) return true;
+
+        SCHANNEL_CRED sc{};
+        sc.dwVersion = SCHANNEL_CRED_VERSION;
+        sc.dwFlags = SCH_CRED_NO_DEFAULT_CREDS | SCH_CRED_MANUAL_CRED_VALIDATION | SCH_CRED_IGNORE_NO_REVOCATION_CHECK | SCH_USE_STRONG_CRYPTO;
+        TimeStamp ts{};
+        SECURITY_STATUS st = AcquireCredentialsHandleA(
+            nullptr, (SEC_CHAR*)UNISP_NAME_A, SECPKG_CRED_OUTBOUND,
+            nullptr, &sc, nullptr, nullptr, &cred, &ts);
+        if (st != SEC_E_OK) {
+            last_err = (uint32_t)st;
+            close_sock();
+            return false;
+        }
+        has_cred = true;
+
+        DWORD flags = ISC_REQ_SEQUENCE_DETECT | ISC_REQ_REPLAY_DETECT | ISC_REQ_CONFIDENTIALITY |
+                      ISC_REQ_EXTENDED_ERROR | ISC_REQ_ALLOCATE_MEMORY | ISC_REQ_STREAM;
+        SecBuffer out_b{0, SECBUFFER_TOKEN, nullptr};
+        SecBufferDesc out_d{SECBUFFER_VERSION, 1, &out_b};
+        DWORD out_flags = 0;
+
+        st = InitializeSecurityContextA(
+            &cred, nullptr, (SEC_CHAR*)host.c_str(), flags, 0, SECURITY_NATIVE_DREP,
+            nullptr, 0, &ctx, &out_d, &out_flags, &ts);
+        if (st != SEC_I_CONTINUE_NEEDED) {
+            last_err = (uint32_t)st;
+            if (out_b.pvBuffer) FreeContextBuffer(out_b.pvBuffer);
+            close_sock();
+            return false;
+        }
+        has_ctx = true;
+        if (out_b.cbBuffer > 0 && out_b.pvBuffer) {
+            bool ok = send_raw(sock, (const uint8_t*)out_b.pvBuffer, out_b.cbBuffer);
+            FreeContextBuffer(out_b.pvBuffer);
+            if (!ok) { last_err = (uint32_t)WSAGetLastError(); close_sock(); return false; }
+        }
+
+        enc_buf.clear();
+        dec_buf.clear();
+        while (st == SEC_I_CONTINUE_NEEDED || st == SEC_E_INCOMPLETE_MESSAGE) {
+            if (enc_buf.empty() || st == SEC_E_INCOMPLETE_MESSAGE) {
+                char tmp[16384];
+                int r = recv(sock, tmp, sizeof(tmp), 0);
+                if (r <= 0) { last_err = (uint32_t)WSAGetLastError(); close_sock(); return false; }
+                enc_buf.insert(enc_buf.end(), (uint8_t*)tmp, (uint8_t*)tmp + r);
+            }
+            SecBuffer in_b[2] = {
+                { (DWORD)enc_buf.size(), SECBUFFER_TOKEN, enc_buf.data() },
+                { 0, SECBUFFER_EMPTY, nullptr }
+            };
+            SecBufferDesc in_d{SECBUFFER_VERSION, 2, in_b};
+            SecBuffer hb_out{0, SECBUFFER_TOKEN, nullptr};
+            SecBufferDesc hb_d{SECBUFFER_VERSION, 1, &hb_out};
+            out_flags = 0;
+            st = InitializeSecurityContextA(
+                &cred, &ctx, (SEC_CHAR*)host.c_str(), flags, 0, SECURITY_NATIVE_DREP,
+                &in_d, 0, &ctx, &hb_d, &out_flags, &ts);
+
+            if (st == SEC_E_INCOMPLETE_MESSAGE) {
+                if (hb_out.pvBuffer) FreeContextBuffer(hb_out.pvBuffer);
+                continue;
+            }
+            if (st == SEC_E_OK || st == SEC_I_CONTINUE_NEEDED ||
+                (FAILED(st) && (out_flags & ISC_RET_EXTENDED_ERROR))) {
+                if (hb_out.cbBuffer > 0 && hb_out.pvBuffer) {
+                    bool ok = send_raw(sock, (const uint8_t*)hb_out.pvBuffer, hb_out.cbBuffer);
+                    FreeContextBuffer(hb_out.pvBuffer);
+                    if (!ok) { last_err = (uint32_t)WSAGetLastError(); close_sock(); return false; }
+                } else if (hb_out.pvBuffer) {
+                    FreeContextBuffer(hb_out.pvBuffer);
+                }
+                if (in_b[1].BufferType == SECBUFFER_EXTRA && in_b[1].cbBuffer > 0) {
+                    size_t extra = in_b[1].cbBuffer;
+                    memmove(enc_buf.data(), enc_buf.data() + (enc_buf.size() - extra), extra);
+                    enc_buf.resize(extra);
+                } else {
+                    enc_buf.clear();
+                }
+                if (FAILED(st)) {
+                    last_err = (uint32_t)st;
+                    close_sock();
+                    return false;
+                }
+            } else {
+                last_err = (uint32_t)st;
+                if (hb_out.pvBuffer) FreeContextBuffer(hb_out.pvBuffer);
+                close_sock();
+                return false;
+            }
+        }
+        if (st != SEC_E_OK) { last_err = (uint32_t)st; close_sock(); return false; }
+        st = QueryContextAttributesA(&ctx, SECPKG_ATTR_STREAM_SIZES, &sizes);
+        if (st != SEC_E_OK) {
+            last_err = (uint32_t)st;
+            close_sock();
+            return false;
+        }
+        return true;
+    }
+
+    bool send_all(const uint8_t *data, size_t len) {
+        if (sock == INVALID_SOCKET) return false;
+        if (!use_tls) return send_raw(sock, data, len);
+        if (!has_ctx) return false;
+        size_t off = 0;
+        std::vector<uint8_t> pkt;
+        while (off < len) {
+            size_t chunk = std::min(len - off, (size_t)sizes.cbMaximumMessage);
+            pkt.resize((size_t)sizes.cbHeader + chunk + (size_t)sizes.cbTrailer);
+            memcpy(pkt.data() + sizes.cbHeader, data + off, chunk);
+            SecBuffer bufs[4] = {
+                { sizes.cbHeader,  SECBUFFER_STREAM_HEADER,  pkt.data() },
+                { (DWORD)chunk,    SECBUFFER_DATA,           pkt.data() + sizes.cbHeader },
+                { sizes.cbTrailer, SECBUFFER_STREAM_TRAILER, pkt.data() + sizes.cbHeader + chunk },
+                { 0,               SECBUFFER_EMPTY,          nullptr }
+            };
+            SecBufferDesc desc{SECBUFFER_VERSION, 4, bufs};
+            if (EncryptMessage(&ctx, 0, &desc, 0) != SEC_E_OK) return false;
+            size_t total = bufs[0].cbBuffer + bufs[1].cbBuffer + bufs[2].cbBuffer;
+            if (!send_raw(sock, pkt.data(), total)) return false;
+            off += chunk;
+        }
+        return true;
+    }
+
+    int read_some(uint8_t *out, size_t cap, int timeout_ms) {
+        if (sock == INVALID_SOCKET) return -1;
+        if (!use_tls) {
+            fd_set rfds;
+            FD_ZERO(&rfds);
+            FD_SET(sock, &rfds);
+            struct timeval tv{ timeout_ms / 1000, (timeout_ms % 1000) * 1000 };
+            int sr = select(0, &rfds, nullptr, nullptr, &tv);
+            if (sr < 0) return -1;
+            if (sr == 0) return 0;
+            int r = recv(sock, (char*)out, (int)cap, 0);
+            return (r <= 0) ? -1 : r;
+        }
+        if (!dec_buf.empty()) {
+            size_t take = std::min(cap, dec_buf.size());
+            memcpy(out, dec_buf.data(), take);
+            dec_buf.erase(dec_buf.begin(), dec_buf.begin() + (ptrdiff_t)take);
+            return (int)take;
+        }
+        while (true) {
+            if (!enc_buf.empty()) {
+                SecBuffer bufs[4] = {
+                    { (DWORD)enc_buf.size(), SECBUFFER_DATA, enc_buf.data() },
+                    { 0, SECBUFFER_EMPTY, nullptr },
+                    { 0, SECBUFFER_EMPTY, nullptr },
+                    { 0, SECBUFFER_EMPTY, nullptr }
+                };
+                SecBufferDesc desc{SECBUFFER_VERSION, 4, bufs};
+                SECURITY_STATUS st = DecryptMessage(&ctx, &desc, 0, nullptr);
+                if (st == SEC_E_OK) {
+                    const uint8_t *extra_ptr = nullptr;
+                    DWORD extra_len = 0;
+                    for (int i = 0; i < 4; ++i) {
+                        if (bufs[i].BufferType == SECBUFFER_DATA && bufs[i].cbBuffer > 0) {
+                            const uint8_t *dp = (const uint8_t*)bufs[i].pvBuffer;
+                            dec_buf.insert(dec_buf.end(), dp, dp + bufs[i].cbBuffer);
+                        } else if (bufs[i].BufferType == SECBUFFER_EXTRA && bufs[i].cbBuffer > 0) {
+                            extra_ptr = (const uint8_t*)bufs[i].pvBuffer;
+                            extra_len = bufs[i].cbBuffer;
+                        }
+                    }
+                    if (extra_ptr && extra_len > 0) {
+                        memmove(enc_buf.data(), extra_ptr, extra_len);
+                        enc_buf.resize(extra_len);
+                    } else {
+                        enc_buf.clear();
+                    }
+                    if (!dec_buf.empty()) {
+                        size_t take = std::min(cap, dec_buf.size());
+                        memcpy(out, dec_buf.data(), take);
+                        dec_buf.erase(dec_buf.begin(), dec_buf.begin() + (ptrdiff_t)take);
+                        return (int)take;
+                    }
+                    continue;
+                } else if (st == SEC_E_INCOMPLETE_MESSAGE) {
+                    // need more encrypted bytes
+                } else {
+                    return -1;
+                }
+            }
+            fd_set rfds;
+            FD_ZERO(&rfds);
+            FD_SET(sock, &rfds);
+            struct timeval tv{ timeout_ms / 1000, (timeout_ms % 1000) * 1000 };
+            int sr = select(0, &rfds, nullptr, nullptr, &tv);
+            if (sr < 0) return -1;
+            if (sr == 0) return 0;
+            char tmp[16384];
+            int r = recv(sock, tmp, sizeof(tmp), 0);
+            if (r <= 0) return -1;
+            enc_buf.insert(enc_buf.end(), (uint8_t*)tmp, (uint8_t*)tmp + r);
+        }
+    }
+
+    void close_sock() {
+        if (has_ctx) { DeleteSecurityContext(&ctx); has_ctx = false; }
+        if (has_cred) { FreeCredentialsHandle(&cred); has_cred = false; }
+        if (sock != INVALID_SOCKET) { closesocket(sock); sock = INVALID_SOCKET; }
+        enc_buf.clear();
+        dec_buf.clear();
+    }
+};
+#else
 static int connect_tcp_posix(const std::string &host, int port) {
     struct addrinfo hints{}, *res = nullptr;
     hints.ai_family = AF_UNSPEC;
@@ -932,9 +1196,7 @@ struct PoolConn {
     bool use_tls = true;
 
     std::mutex send_mu;
-#ifndef _WIN32
     TlsSock sock;
-#endif
     std::atomic<bool> open{false};
     std::atomic<uint64_t> conn_epoch{0};
 
@@ -996,7 +1258,6 @@ static bool evaluate_asert_gate(SharedState &st, double net_diff_gh, bool is_new
     return true;
 }
 
-#ifndef _WIN32
 static bool conn_send(PoolConn &c, const std::string &line) {
     std::lock_guard<std::mutex> lk(c.send_mu);
     if (!c.open) return false;
@@ -1501,7 +1762,6 @@ static void handle_stratum_line(SharedState &st, PoolConn &c, const std::string 
         fflush(stdout);
     }
 }
-#endif
 
 // ============================================================================
 // Built-in Live Model Benchmark & Parity Suite (--bench <live_models.json>)
@@ -1671,8 +1931,11 @@ int main(int argc, char **argv) {
     }
 
 #ifdef _WIN32
-    fprintf(stderr, "Live stratum mode currently builds on Linux/WSL2; use --bench on Windows or build in WSL2.\n");
-    return 1;
+    WSADATA wsa{};
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+    SetConsoleCtrlHandler(on_win_ctrl, TRUE);
+    std::atexit(pearl_resume_atexit);
+    void *ssl_ctx = nullptr;
 #else
     signal(SIGINT, on_sig);
     signal(SIGTERM, on_sig);
@@ -1685,11 +1948,20 @@ int main(int argc, char **argv) {
         // Clear SSL_MODE_AUTO_RETRY so TLS 1.3 NewSessionTicket never stalls SSL_read for SO_RCVTIMEO
         SSL_CTX_clear_mode(ssl_ctx, SSL_MODE_AUTO_RETRY);
     }
+#endif
 
     if (!pearl_cmd.empty()) pearl_spawn(pearl_cmd);
 
     CombinedEngine *eng = comb_create(dataset.c_str(), gpu_id);
-    if (!eng) { pearl_stop_child(); SSL_CTX_free(ssl_ctx); return 1; }
+    if (!eng) {
+        pearl_stop_child();
+#ifndef _WIN32
+        SSL_CTX_free(ssl_ctx);
+#else
+        WSACleanup();
+#endif
+        return 1;
+    }
     g_eng_for_abort.store(eng);
 
     printf("[ORCH] NEB v1.1.0 Combined Miner | strategy=%s | pause=%s | asert_max_diff=%.2fG dip_pct=%.1f%%\n",
@@ -2134,8 +2406,11 @@ int main(int argc, char **argv) {
     sub_cv.notify_all();
     if (verify_thr.joinable()) verify_thr.join();
     for (auto &t : stratum_thrs) if (t.joinable()) t.join();
+#ifndef _WIN32
     SSL_CTX_free(ssl_ctx);
+#else
+    WSACleanup();
+#endif
     comb_destroy(eng);
     return g_fatal_exit.load();
-#endif
 }

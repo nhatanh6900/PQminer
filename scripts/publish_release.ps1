@@ -12,6 +12,8 @@ param(
     [string]$NebBin = "/tmp/pqminer_release_stage/v3.1.0-p5/bin/neb-combined-miner",
     [string]$PqhopBin = "/root/pqminer_v3_hop/build/pqminer-v3-hop",
     [string]$TessBin = "/root/neb_tess_v3_oss/build/neb-tess-miner",
+    [string]$WinNebBin = "",
+    [string]$WinTessBin = "",
     [string[]]$StagePaths = @(),
     [string]$BenchSummaryJson = "{}"
 )
@@ -53,7 +55,6 @@ function Invoke-WslBash([string]$ScriptText) {
 
 Push-Location $RepoRoot
 try {
-    # Ensure strict LF on Linux shell/python files if staged
     if ($StagePaths.Count -gt 0) {
         foreach ($sp in $StagePaths) {
             git add -- $sp
@@ -78,24 +79,27 @@ try {
     $winToWslStage = "/mnt/" + $stageWin.Substring(0, 1).ToLower() + ($stageWin.Substring(2) -replace '\\', '/')
     $winToWslRepo = "/mnt/" + $RepoRoot.Substring(0, 1).ToLower() + ($RepoRoot.Substring(2) -replace '\\', '/')
 
-    $assetLinuxName = "PQminer-Release-$Tag-Linux-x64.tar.gz"
-    $assetSrcName = "PQminer-Release-$Tag-Source.tar.gz"
+    $assetLinuxName  = "PQminer-Release-$Tag-Linux-x64.tar.gz"
+    $assetHiveName   = "PQminer-Release-$Tag-HiveOS.tar.gz"
+    $assetWinName    = "PQminer-Release-$Tag-Win64.zip"
+    $assetSrcName    = "PQminer-Release-$Tag-Source.tar.gz"
 
-    $pkgArgsPath = Join-Path $stageWin "pkg_args.json"
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    $pkgArgsPath = Join-Path $stageWin "pkg_args.json"
     $pkgArgsObj = [ordered]@{
-        tag         = $Tag
-        title       = $Title
-        code_commit = $codeCommit
+        tag          = $Tag
+        title        = $Title
+        code_commit  = $codeCommit
         published_at = $publishedAt
-        neb_bin     = $NebBin
-        pqhop_bin   = $PqhopBin
-        tess_bin    = $TessBin
-        wsl_repo    = $winToWslRepo
-        wsl_stage   = $winToWslStage
-        linux_asset = $assetLinuxName
-        src_asset   = $assetSrcName
-        bench_json  = $BenchSummaryJson
+        neb_bin      = $NebBin
+        pqhop_bin    = $PqhopBin
+        tess_bin     = $TessBin
+        wsl_repo     = $winToWslRepo
+        wsl_stage    = $winToWslStage
+        linux_asset  = $assetLinuxName
+        hive_asset   = $assetHiveName
+        src_asset    = $assetSrcName
+        bench_json   = $BenchSummaryJson
     }
     [System.IO.File]::WriteAllText($pkgArgsPath, ($pkgArgsObj | ConvertTo-Json -Depth 6), $utf8NoBom)
     $winToWslArgs = "$winToWslStage/pkg_args.json"
@@ -106,24 +110,24 @@ ARGS_JSON="__ARGS_JSON__"
 eval "$(python3 - "$ARGS_JSON" <<'PY'
 import json, shlex, sys
 a = json.load(open(sys.argv[1]))
-for k in ("tag", "title", "code_commit", "published_at", "neb_bin", "pqhop_bin", "tess_bin", "wsl_repo", "wsl_stage", "linux_asset", "src_asset", "bench_json"):
+for k in ("tag", "title", "code_commit", "published_at", "neb_bin", "pqhop_bin", "tess_bin", "wsl_repo", "wsl_stage", "linux_asset", "hive_asset", "src_asset", "bench_json"):
     print(f"ARG_{k.upper()}={shlex.quote(str(a[k]))}")
 PY
 )"
 
 PKG="/tmp/pqminer_pkg_${ARG_TAG}"
-rm -rf "$PKG"
-mkdir -p "$PKG/bin" "$PKG/scripts" "$PKG/hiveos"
+HIVE_PKG="/tmp/pqminer_hive_${ARG_TAG}"
+rm -rf "$PKG" "$HIVE_PKG"
+mkdir -p "$PKG/bin" "$PKG/scripts" "$PKG/hiveos" "$HIVE_PKG/neb_tess_dual_v3"
 
 for f in "$ARG_NEB_BIN" "$ARG_PQHOP_BIN" "$ARG_TESS_BIN"; do
   if [ ! -f "$f" ]; then echo "Missing binary: $f" >&2; exit 2; fi
 done
 
-install -m 0755 "$ARG_NEB_BIN" "$PKG/bin/neb-combined-miner"
+install -m 0755 "$ARG_NEB_BIN"   "$PKG/bin/neb-combined-miner"
 install -m 0755 "$ARG_PQHOP_BIN" "$PKG/bin/pqminer-v3-hop"
-install -m 0755 "$ARG_TESS_BIN" "$PKG/bin/neb-tess-miner"
+install -m 0755 "$ARG_TESS_BIN"  "$PKG/bin/neb-tess-miner"
 
-# Verify non-GPU self-tests before packaging
 "$PKG/bin/neb-combined-miner" --version >/dev/null
 "$PKG/bin/pqminer-v3-hop" --self-test >/dev/null
 
@@ -173,24 +177,107 @@ PY
 mkdir -p "${ARG_WSL_STAGE}"
 tar -C "$PKG" -czf "${ARG_WSL_STAGE}/${ARG_LINUX_ASSET}" bin scripts hiveos release_manifest.json SHA256SUMS.txt
 cp -f "$PKG/release_manifest.json" "${ARG_WSL_STAGE}/release_manifest.json"
+
+# Build HiveOS custom miner package (top-level neb_tess_dual_v3/)
+cp -f "$PKG/hiveos/"* "$HIVE_PKG/neb_tess_dual_v3/"
+cp -f "$PKG/bin/neb-combined-miner" "$PKG/bin/neb-tess-miner" "$PKG/bin/pqminer-v3-hop" "$HIVE_PKG/neb_tess_dual_v3/"
+cp -f "$PKG/scripts/profit_guard_v110.py" "$PKG/scripts/auto_update.sh" "$PKG/release_manifest.json" "$HIVE_PKG/neb_tess_dual_v3/"
+chmod 0755 "$HIVE_PKG/neb_tess_dual_v3/"{neb-combined-miner,neb-tess-miner,pqminer-v3-hop,h-config.sh,h-run.sh,h-stats.sh,profit_guard_v110.py,auto_update.sh}
+(cd "$HIVE_PKG/neb_tess_dual_v3" && sha256sum * > SHA256SUMS.txt)
+tar -C "$HIVE_PKG" -czf "${ARG_WSL_STAGE}/${ARG_HIVE_ASSET}" neb_tess_dual_v3
+
+# Clean Source tarball
 (cd "${ARG_WSL_REPO}" && git archive --format=tar.gz --prefix="PQminer-${ARG_TAG}/" HEAD > "${ARG_WSL_STAGE}/${ARG_SRC_ASSET}")
-(cd "${ARG_WSL_STAGE}" && sha256sum "${ARG_LINUX_ASSET}" "${ARG_SRC_ASSET}" release_manifest.json > SHA256SUMS.txt)
-rm -rf "$PKG"
+rm -rf "$PKG" "$HIVE_PKG"
 '@.Replace("__ARGS_JSON__", $winToWslArgs)
     Invoke-WslBash $pkgScript
 
     $linuxArchivePath = Join-Path $stageWin $assetLinuxName
-    $srcArchivePath = Join-Path $stageWin $assetSrcName
-    $sumsPath = Join-Path $stageWin "SHA256SUMS.txt"
-    $manifestPath = Join-Path $stageWin "release_manifest.json"
+    $hiveArchivePath  = Join-Path $stageWin $assetHiveName
+    $srcArchivePath   = Join-Path $stageWin $assetSrcName
+    $sumsPath         = Join-Path $stageWin "SHA256SUMS.txt"
+    $manifestPath     = Join-Path $stageWin "release_manifest.json"
 
-    $linuxSha = (Get-FileHash -Algorithm SHA256 $linuxArchivePath).Hash.ToLowerInvariant()
+    $hasWin = ($WinNebBin -and (Test-Path $WinNebBin) -and $WinTessBin -and (Test-Path $WinTessBin))
+    $winArchivePath = Join-Path $stageWin $assetWinName
+    if ($hasWin) {
+        $winPkgDir = Join-Path $stageWin "win_pkg"
+        New-Item -ItemType Directory -Path (Join-Path $winPkgDir "bin"), (Join-Path $winPkgDir "scripts") -Force | Out-Null
+        Copy-Item $WinNebBin (Join-Path $winPkgDir "bin\neb-combined-miner.exe") -Force
+        Copy-Item $WinTessBin (Join-Path $winPkgDir "bin\neb-tess-miner.exe") -Force
+        Copy-Item $manifestPath (Join-Path $winPkgDir "release_manifest.json") -Force
+        foreach ($ws in @("profit_guard_v110.py", "test_profit_guard_v110.py", "auto_update.ps1", "start-combined-v110.bat", "start-dual-v3.bat")) {
+            $sp = Join-Path $RepoRoot ("scripts\" + $ws)
+            if (Test-Path $sp) { Copy-Item $sp (Join-Path $winPkgDir ("scripts\" + $ws)) -Force }
+        }
+        Push-Location $winPkgDir
+        try {
+            $innerLines = Get-ChildItem -Recurse -File | Where-Object { $_.Name -ne "SHA256SUMS.txt" } | Sort-Object FullName | ForEach-Object {
+                $rel = $_.FullName.Substring($winPkgDir.Length + 1) -replace '\\', '/'
+                $h = (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLowerInvariant()
+                "$h  $rel"
+            }
+            [System.IO.File]::WriteAllText((Join-Path $winPkgDir "SHA256SUMS.txt"), (($innerLines -join "`n") + "`n"), $utf8NoBom)
+            Compress-Archive -Path (Join-Path $winPkgDir "*") -DestinationPath $winArchivePath -CompressionLevel Optimal -Force
+        }
+        finally { Pop-Location }
+        Remove-Item -Recurse -Force $winPkgDir
+    }
+
+    # Generate outer SHA256SUMS.txt across all release files
+    $sumTargets = @($linuxArchivePath, $hiveArchivePath, $srcArchivePath, $manifestPath)
+    if ($hasWin) { $sumTargets = @($linuxArchivePath, $winArchivePath, $hiveArchivePath, $srcArchivePath, $manifestPath) }
+    $outerLines = foreach ($stPath in $sumTargets) {
+        $h = (Get-FileHash -Algorithm SHA256 $stPath).Hash.ToLowerInvariant()
+        "$h  $([System.IO.Path]::GetFileName($stPath))"
+    }
+    [System.IO.File]::WriteAllText($sumsPath, (($outerLines -join "`n") + "`n"), $utf8NoBom)
+
+    $linuxSha  = (Get-FileHash -Algorithm SHA256 $linuxArchivePath).Hash.ToLowerInvariant()
     $linuxSize = (Get-Item $linuxArchivePath).Length
-    $srcSha = (Get-FileHash -Algorithm SHA256 $srcArchivePath).Hash.ToLowerInvariant()
-    $srcSize = (Get-Item $srcArchivePath).Length
+    $hiveSha   = (Get-FileHash -Algorithm SHA256 $hiveArchivePath).Hash.ToLowerInvariant()
+    $hiveSize  = (Get-Item $hiveArchivePath).Length
+    $srcSha    = (Get-FileHash -Algorithm SHA256 $srcArchivePath).Hash.ToLowerInvariant()
+    $srcSize   = (Get-Item $srcArchivePath).Length
 
     $benchObj = @{}
     try { $benchObj = ($BenchSummaryJson | ConvertFrom-Json) } catch { $benchObj = @{} }
+
+    $assetsMap = [ordered]@{
+        linux_x64 = [ordered]@{
+            name   = $assetLinuxName
+            url    = "https://github.com/$RepoSlug/releases/download/$Tag/$assetLinuxName"
+            sha256 = $linuxSha
+            size   = $linuxSize
+        }
+        hiveos = [ordered]@{
+            name   = $assetHiveName
+            url    = "https://github.com/$RepoSlug/releases/download/$Tag/$assetHiveName"
+            sha256 = $hiveSha
+            size   = $hiveSize
+        }
+        source = [ordered]@{
+            name   = $assetSrcName
+            url    = "https://github.com/$RepoSlug/releases/download/$Tag/$assetSrcName"
+            sha256 = $srcSha
+            size   = $srcSize
+        }
+        sha256sums = [ordered]@{
+            name = "SHA256SUMS.txt"
+            url  = "https://github.com/$RepoSlug/releases/download/$Tag/SHA256SUMS.txt"
+        }
+    }
+
+    if ($hasWin) {
+        $winSha = (Get-FileHash -Algorithm SHA256 $winArchivePath).Hash.ToLowerInvariant()
+        $winSize = (Get-Item $winArchivePath).Length
+        $assetsMap["win64"] = [ordered]@{
+            name   = $assetWinName
+            url    = "https://github.com/$RepoSlug/releases/download/$Tag/$assetWinName"
+            sha256 = $winSha
+            size   = $winSize
+        }
+    }
 
     $latestObj = [ordered]@{
         schema               = "pqminer.release.v1"
@@ -203,28 +290,13 @@ rm -rf "$PKG"
         gpu_profiles_count   = 37
         benchmarks           = $benchObj
         auto_update_cmd      = "curl -fsSL https://raw.githubusercontent.com/$RepoSlug/$Branch/scripts/auto_update.sh | bash -s -- --apply --restart"
-        assets               = [ordered]@{
-            linux_x64 = [ordered]@{
-                name   = $assetLinuxName
-                url    = "https://github.com/$RepoSlug/releases/download/$Tag/$assetLinuxName"
-                sha256 = $linuxSha
-                size   = $linuxSize
-            }
-            source = [ordered]@{
-                name   = $assetSrcName
-                url    = "https://github.com/$RepoSlug/releases/download/$Tag/$assetSrcName"
-                sha256 = $srcSha
-                size   = $srcSize
-            }
-            sha256sums = [ordered]@{
-                name = "SHA256SUMS.txt"
-                url  = "https://github.com/$RepoSlug/releases/download/$Tag/SHA256SUMS.txt"
-            }
-        }
+        auto_update_cmd_linux = "curl -fsSL https://raw.githubusercontent.com/$RepoSlug/$Branch/scripts/auto_update.sh | bash -s -- --apply --restart"
+        auto_update_cmd_win  = "irm https://raw.githubusercontent.com/$RepoSlug/$Branch/scripts/auto_update.ps1 -OutFile auto_update.ps1; powershell -ExecutionPolicy Bypass -File .\auto_update.ps1 -Apply"
+        hiveos_custom_url    = "https://github.com/$RepoSlug/releases/download/$Tag/$assetHiveName"
+        assets               = $assetsMap
     }
 
     $latestJsonPath = Join-Path $relDir "latest.json"
-    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     [System.IO.File]::WriteAllText($latestJsonPath, (($latestObj | ConvertTo-Json -Depth 8) -replace "`r`n", "`n") + "`n", $utf8NoBom)
 
     git add -- "release/latest.json"
@@ -234,8 +306,8 @@ rm -rf "$PKG"
     git tag -a $Tag -m "$Title"
     if ($LASTEXITCODE -ne 0) { throw "git tag $Tag failed" }
 
-    git push origin $Branch
-    if ($LASTEXITCODE -ne 0) { throw "git push origin $Branch failed" }
+    git push origin "HEAD:$Branch"
+    if ($LASTEXITCODE -ne 0) { throw "git push origin HEAD:$Branch failed" }
 
     git push origin $Tag
     if ($LASTEXITCODE -ne 0) { throw "git push origin $Tag failed" }
@@ -259,12 +331,18 @@ rm -rf "$PKG"
     $relResp = Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/$RepoSlug/releases" -Headers $headers -Body $bodyJson -ContentType "application/json; charset=utf-8"
     $uploadBase = ($relResp.upload_url -replace '\{\?name,label\}$', '')
 
-    foreach ($asset in @(
+    $uploadList = @(
         @{ path = $linuxArchivePath; name = $assetLinuxName; ctype = "application/gzip" },
+        @{ path = $hiveArchivePath;  name = $assetHiveName;  ctype = "application/gzip" },
         @{ path = $srcArchivePath;   name = $assetSrcName;   ctype = "application/gzip" },
         @{ path = $sumsPath;         name = "SHA256SUMS.txt"; ctype = "text/plain" },
         @{ path = $manifestPath;     name = "release_manifest.json"; ctype = "application/json" }
-    )) {
+    )
+    if ($hasWin) {
+        $uploadList = @(@{ path = $winArchivePath; name = $assetWinName; ctype = "application/zip" }) + $uploadList
+    }
+
+    foreach ($asset in $uploadList) {
         $u = "${uploadBase}?name=$([Uri]::EscapeDataString($asset.name))"
         $bytes = [System.IO.File]::ReadAllBytes($asset.path)
         $null = Invoke-RestMethod -Method Post -Uri $u -Headers $headers -Body $bytes -ContentType $asset.ctype

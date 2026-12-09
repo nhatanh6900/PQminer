@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# HiveOS custom stats script for NEB + Pearl Dual Miner v3 (sourced by HiveOS agent; never call exit)
+# HiveOS custom stats script for PQminer NEB v1.1.0 Combined & Pre-Fork Dual (sourced by HiveOS agent; never call exit)
 
 MANIFEST_PATH="$(dirname "${BASH_SOURCE[0]}")/h-manifest.conf"
 if [[ -f $MANIFEST_PATH ]]; then
@@ -8,7 +8,7 @@ if [[ -f $MANIFEST_PATH ]]; then
 fi
 
 LOG_FILE="${CUSTOM_LOG_BASENAME}.log"
-VER="${CUSTOM_VERSION:-3.0}"
+VER="${CUSTOM_VERSION:-3.1.1}"
 
 GPU_IDS="0"
 if [[ -n ${CUSTOM_CONFIG_FILENAME:-} && -f $CUSTOM_CONFIG_FILENAME ]]; then
@@ -23,7 +23,7 @@ khs=0
 stats=""
 
 UPTIME=0
-PID=$(pgrep -n -f "neb[-_]tess[-_]miner" 2>/dev/null || true)
+PID=$(pgrep -n -f "neb[-_](combined|tess)[-_]miner" 2>/dev/null || true)
 if [[ -n $PID ]]; then
   UPTIME=$(ps -p "$PID" -o etimes= 2>/dev/null | awk '{print int($1)}' || echo 0)
 fi
@@ -32,13 +32,24 @@ fi
 ACC=0
 REJ=0
 EFF_MHS="0"
+ALGO="neb-combined-v110"
 if [[ -f $LOG_FILE ]]; then
-  LAST_BURST=$(grep -F "[BURST]" "$LOG_FILE" 2>/dev/null | tail -n 1 || true)
-  if [[ -n $LAST_BURST ]]; then
-    if [[ $LAST_BURST =~ active_eff=([0-9]+(\.[0-9]+)?)[[:space:]]*MH/s ]]; then
+  LAST_STAT=$(grep -E "\[(STATS|BURST)\]" "$LOG_FILE" 2>/dev/null | tail -n 1 || true)
+  if [[ $LAST_STAT == *"[STATS]"* ]]; then
+    ALGO="neb-combined-v110"
+    if [[ $LAST_STAT =~ EFF=([0-9]+(\.[0-9]+)?)[[:space:]]*MH/s ]]; then
       EFF_MHS="${BASH_REMATCH[1]}"
     fi
-    if [[ $LAST_BURST =~ total[[:space:]]+A=([0-9]+)[[:space:]]+R=([0-9]+) ]]; then
+    if [[ $LAST_STAT =~ A=([0-9]+)[[:space:]]+R=([0-9]+) ]]; then
+      ACC="${BASH_REMATCH[1]}"
+      REJ="${BASH_REMATCH[2]}"
+    fi
+  elif [[ -n $LAST_STAT ]]; then
+    ALGO="neb-tess-dual"
+    if [[ $LAST_STAT =~ active_eff=([0-9]+(\.[0-9]+)?)[[:space:]]*MH/s ]]; then
+      EFF_MHS="${BASH_REMATCH[1]}"
+    fi
+    if [[ $LAST_STAT =~ total[[:space:]]+A=([0-9]+)[[:space:]]+R=([0-9]+) ]]; then
       ACC="${BASH_REMATCH[1]}"
       REJ="${BASH_REMATCH[2]}"
     fi
@@ -74,7 +85,8 @@ if [[ -n $PID || -f $LOG_FILE ]]; then
     --argjson uptime "$UPTIME" \
     --argjson acc "$ACC" \
     --argjson rej "$REJ" \
-    --arg ver "NEB-Pearl Dual ${VER}" \
+    --arg algo "$ALGO" \
+    --arg ver "PQminer NEB ${VER}" \
     '{
       hs: $hs,
       hs_units: "khs",
@@ -83,7 +95,7 @@ if [[ -n $PID || -f $LOG_FILE ]]; then
       uptime: $uptime,
       ar: [$acc, $rej, 0],
       bus_numbers: $bus,
-      algo: "neb-tess-dual",
+      algo: $algo,
       ver: $ver
     }')
 fi

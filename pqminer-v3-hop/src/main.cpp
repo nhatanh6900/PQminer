@@ -100,7 +100,7 @@ struct CliOptions {
     bool drop_stale = true;
     bool abort_on_new_job = true;
     bool blocking_sync = true;
-    bool enable_l2_persist = true;
+    int l2_persist_mode = -1; // -1=auto, 0=off, 1=on
     bool skip_startup_gate = false;
     bool bench = false;
     double bench_secs = 10.0;
@@ -137,12 +137,13 @@ static void print_help() {
         "  --no-abort-on-new-job     Finish current GEMM before switching on new block\n"
         "  POSIX Signals:            SIGUSR1 = instant clean pause, SIGUSR2 = instant resume\n"
         "\nTuning & Diagnostics:\n"
-        "  --k <2048|4096|8192>      Override common dimension k\n"
+        "  --k <2048|4096|8192|16384> Override common dimension k\n"
         "  --m <rows>                Override search matrix A rows (logicalM = searchM + 1)\n"
         "  --n <cols>                Override matrix B rows\n"
         "  --backend <auto|sm120|sm80|sm75>  Force CUDA kernel backend\n"
         "  --sync-mode <blocking|adaptive>   CUDA host sync mode (default: blocking for ~0%% CPU)\n"
         "  --no-l2-persist           Disable sm_80+ L2 persistence pinning for A'\n"
+        "  --l2-persist              Force-enable sm_80+ L2 persistence pinning for A'\n"
         "  --skip-startup-gate       Skip golden-vector GPU-vs-CPU parity gate at startup\n"
         "  --bench [--seconds N]     Offline throughput benchmark (no pool)\n"
         "  --hop-test [--cycles N]   Measure real zero-copy GPU pause/resume latency\n"
@@ -245,7 +246,8 @@ static bool parse_cli(int argc, char **argv, CliOptions &opt, std::string &err) 
         else if (a == "--start-paused") opt.start_paused = true;
         else if (a == "--no-drop-stale") opt.drop_stale = false;
         else if (a == "--no-abort-on-new-job") opt.abort_on_new_job = false;
-        else if (a == "--no-l2-persist") opt.enable_l2_persist = false;
+        else if (a == "--no-l2-persist") opt.l2_persist_mode = 0;
+        else if (a == "--l2-persist") opt.l2_persist_mode = 1;
         else if (a == "--skip-startup-gate") opt.skip_startup_gate = true;
         else if (a == "--sync-mode") {
             if (!need_val(v)) return false;
@@ -774,7 +776,7 @@ static int run_bench_mode(const CliOptions &opt) {
                 gpus[dev_id].sm_count, gpus[dev_id].l2_bytes >> 20,
                 backend_name(prof.backend), prof.k, prof.m, prof.n, prof.source.c_str());
 
-    PearlGpu gpu(dev_id, prof, opt.blocking_sync, opt.enable_l2_persist);
+    PearlGpu gpu(dev_id, prof, opt.blocking_sync, opt.l2_persist_mode);
     uint8_t header[76];
     for (int i = 0; i < 76; i++) header[i] = static_cast<uint8_t>(i * 17 + 5);
     if (!gpu.set_job(header, 1)) {
@@ -830,7 +832,7 @@ static int run_hop_test_mode(const CliOptions &opt) {
                 dev_id, gpus[dev_id].name.c_str(), backend_name(prof.backend),
                 prof.k, prof.m, prof.n, opt.hop_cycles);
 
-    PearlGpu gpu(dev_id, prof, opt.blocking_sync, opt.enable_l2_persist);
+    PearlGpu gpu(dev_id, prof, opt.blocking_sync, opt.l2_persist_mode);
     uint8_t header[76];
     for (int i = 0; i < 76; i++) header[i] = static_cast<uint8_t>(i * 29 + 3);
     if (!gpu.set_job(header, 1)) {
@@ -978,7 +980,7 @@ int main(int argc, char **argv) {
         slot->device_id = gid;
         slot->info = all_gpus[gid];
         slot->prof = resolve_gpu_profile(slot->info, opt.opt_k, opt.opt_m, opt.opt_n, opt.force_backend);
-        slot->gpu = std::make_unique<PearlGpu>(gid, slot->prof, opt.blocking_sync, opt.enable_l2_persist);
+        slot->gpu = std::make_unique<PearlGpu>(gid, slot->prof, opt.blocking_sync, opt.l2_persist_mode);
         if (opt.start_paused) slot->gpu->set_abort(true);
         pci_ids.push_back(slot->info.pci_bus_id);
 

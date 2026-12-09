@@ -11,6 +11,7 @@ set -euo pipefail
 REPO="nhatanh6900/PQminer"
 BRANCH="main"
 MODE="check"
+HIVEOS=0
 RESTART=0
 FORCE=0
 FALLBACK_BUILD=0
@@ -22,6 +23,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --check) MODE="check"; shift ;;
     --apply) MODE="apply"; shift ;;
+    --hiveos) HIVEOS=1; shift ;;
     --restart) RESTART=1; shift ;;
     --force) FORCE=1; shift ;;
     --fallback-build) FALLBACK_BUILD=1; shift ;;
@@ -79,20 +81,22 @@ json.dump(out, open(sys.argv[2], "w"), indent=2)
 PY
 fi
 
-eval "$(python3 - "$MANIFEST_JSON" "$STATE_FILE" <<'PY'
+eval "$(python3 - "$MANIFEST_JSON" "$STATE_FILE" "$HIVEOS" <<'PY'
 import json, os, shlex, sys
 m = json.load(open(sys.argv[1]))
 s_path = sys.argv[2]
+hiveos = (sys.argv[3] == "1")
 cur_tag = ""
 cur_sha = ""
 if os.path.exists(s_path):
     try:
         st = json.load(open(s_path))
         cur_tag = st.get("tag", "")
-        cur_sha = st.get("linux_x64_sha256", "") or st.get("asset_sha256", "")
+        cur_sha = st.get("hiveos_sha256" if hiveos else "linux_x64_sha256", "") or st.get("asset_sha256", "")
     except Exception:
         pass
-l64 = m.get("assets", {}).get("linux_x64", {})
+a_key = "hiveos" if hiveos else "linux_x64"
+l64 = m.get("assets", {}).get(a_key, {})
 src = m.get("assets", {}).get("source", {})
 tag = m.get("tag", "")
 commit = m.get("code_commit", "")
@@ -171,11 +175,21 @@ if [ "$DOWNLOAD_OK" -eq 1 ]; then
     mv -f "$tmp" "$dst"
   }
 
-  for b in neb-combined-miner pqminer-v3-hop neb-tess-miner; do
-    if [ -f "${PKG_ROOT}/bin/${b}" ]; then
-      atomic_install "${PKG_ROOT}/bin/${b}" "${INSTALL_DIR}/bin/${b}" 0755
-    fi
+  for f in "${PKG_ROOT}/bin/"*; do
+    [ -f "$f" ] || continue
+    b="$(basename "$f")"
+    atomic_install "$f" "${INSTALL_DIR}/bin/${b}" 0755
   done
+  if [ "$HIVEOS" -eq 1 ]; then
+    for f in "${PKG_ROOT}/"*; do
+      [ -f "$f" ] || continue
+      b="$(basename "$f")"
+      [ "$b" = "SHA256SUMS.txt" ] && continue
+      m=0644
+      case "$b" in neb-*|pqminer-*|*.sh|*.py) m=0755 ;; esac
+      atomic_install "$f" "${INSTALL_DIR}/${b}" "$m"
+    done
+  fi
   [ -f "${INSTALL_DIR}/bin/neb-tess-miner" ] && atomic_install "${INSTALL_DIR}/bin/neb-tess-miner" "${INSTALL_DIR}/build/neb-tess-miner" 0755
 
   # Keep standard sibling build paths updated too if present on multi-repo / WSL2 setups
@@ -208,12 +222,13 @@ if [ "$DOWNLOAD_OK" -eq 1 ]; then
     (cd "${INSTALL_DIR}/scripts" && python3 -m unittest test_profit_guard_v110.py >/dev/null)
   fi
 
-  python3 - "$STATE_FILE" "$LATEST_TAG" "$LATEST_COMMIT" "$ASSET_SHA256" "${PKG_ROOT}/release_manifest.json" <<'PY'
+  python3 - "$STATE_FILE" "$LATEST_TAG" "$LATEST_COMMIT" "$ASSET_SHA256" "${PKG_ROOT}/release_manifest.json" "$HIVEOS" <<'PY'
 import json, os, sys, time
+key = "hiveos_sha256" if sys.argv[6] == "1" else "linux_x64_sha256"
 out = {
     "tag": sys.argv[2],
     "code_commit": sys.argv[3],
-    "linux_x64_sha256": sys.argv[4],
+    key: sys.argv[4],
     "applied_at_unix": int(time.time()),
 }
 if os.path.exists(sys.argv[5]):

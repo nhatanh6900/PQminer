@@ -429,69 +429,95 @@ __device__ __forceinline__ void g16_fold_pj(int pj, const int (&acc)[4][12][4],
     p2 = lop3_xor(p2, (u32)acc[2][2 * pj + 1][2], (u32)acc[2][2 * pj + 1][3]);
     p3 = lop3_xor(p3, (u32)acc[3][2 * pj + 1][2], (u32)acc[3][2 * pj + 1][3]);
 }
-template <bool DO_FOLD>
-__device__ __forceinline__ u32 g16_stage_bk64(int (&acc)[4][12][4], u32 st_base,
-                                              u32 offA0, u32 offA1, u32 offB0, u32 offB1,
-                                              u32 empty_mbar, u32 lane) {
+// Single-pair (BK=128 = Stage 0 + Stage 1) with ZERO swizzle recompute & ZERO Stage0->Stage1 bubble!
+__device__ __forceinline__ u32 g16_pair_bk128(int (&acc)[4][12][4],
+                                              u32 a0_0, u32 b0_0,
+                                              u32 full0, u32 full1, u32 empty0, u32 empty1,
+                                              u32 phase, u32 lane) {
     u32 af[4][4], bf[2][4];
-    const u32 a0 = st_base + offA0;
-    const u32 b0 = st_base + offB0;
-    const u32 a1 = st_base + offA1;
-    const u32 b1 = st_base + offB1;
+    const u32 a1_0 = a0_0 ^ 32u;
+    const u32 b1_0 = b0_0 ^ 32u;
 
+    // Wait Stage 0 & load initial Slice 0
+    mbar_wait_fast<0>(full0, phase);
 #pragma unroll
-    for (int mi = 0; mi < 4; mi++) ldmatrix_x4(a0 + mi * 1024, af[mi][0], af[mi][1], af[mi][2], af[mi][3]);
-    ldmatrix_x4(b0, bf[0][0], bf[0][1], bf[0][2], bf[0][3]);
+    for (int mi = 0; mi < 4; mi++) ldmatrix_x4(a0_0 + mi * 1024, af[mi][0], af[mi][1], af[mi][2], af[mi][3]);
+    ldmatrix_x4(b0_0, bf[0][0], bf[0][1], bf[0][2], bf[0][3]);
 
+    // Stage 0, Slice 0 (nj=5 prefetches Slice 1 bf[0] & af[0..3])
 #pragma unroll
     for (int nj = 0; nj < 6; nj++) {
-        const int cur = nj & 1;
-        const int nxt = cur ^ 1;
-        // Prefetch Slice-1 nj=0 during Slice-0 nj=5 so Slice 1 starts with 0 LDSM->IMMA stall.
-        if (nj + 1 < 6) {
-            ldmatrix_x4(b0 + (nj + 1) * 1024, bf[nxt][0], bf[nxt][1], bf[nxt][2], bf[nxt][3]);
-        } else {
-            ldmatrix_x4(b1, bf[nxt][0], bf[nxt][1], bf[nxt][2], bf[nxt][3]);
-        }
+        const int cur = nj & 1, nxt = cur ^ 1;
+        if (nj + 1 < 6) ldmatrix_x4(b0_0 + (nj + 1) * 1024, bf[nxt][0], bf[nxt][1], bf[nxt][2], bf[nxt][3]);
+        else            ldmatrix_x4(b1_0, bf[nxt][0], bf[nxt][1], bf[nxt][2], bf[nxt][3]);
 #pragma unroll
         for (int mi = 0; mi < 4; mi++) {
             mma_s8_m16n8k32(acc[mi][2 * nj],     af[mi], bf[cur][0], bf[cur][1]);
             mma_s8_m16n8k32(acc[mi][2 * nj + 1], af[mi], bf[cur][2], bf[cur][3]);
+            if (nj == 5) ldmatrix_x4(a1_0 + mi * 1024, af[mi][0], af[mi][1], af[mi][2], af[mi][3]);
         }
     }
 
-#pragma unroll
-    for (int mi = 0; mi < 4; mi++) ldmatrix_x4(a1 + mi * 1024, af[mi][0], af[mi][1], af[mi][2], af[mi][3]);
-
-    u32 p0 = 0, p1 = 0, p2 = 0, p3 = 0;
+    // Stage 0, Slice 1 (nj=5 releases empty0 after final LDSM completion, waits full1, and prefetches Stage 1 Slice 0)
+    const u32 a0_1 = a0_0 + G15_STAGE_BYTES;
+    const u32 b0_1 = b0_0 + G15_STAGE_BYTES;
 #pragma unroll
     for (int nj = 0; nj < 6; nj++) {
-        const int cur = nj & 1;
-        const int nxt = cur ^ 1;
-        if (nj + 1 < 6) {
-            ldmatrix_x4(b1 + (nj + 1) * 1024, bf[nxt][0], bf[nxt][1], bf[nxt][2], bf[nxt][3]);
-        }
-#pragma unroll
-        for (int mi = 0; mi < 4; mi++) {
-            mma_s8_m16n8k32(acc[mi][2 * nj],     af[mi], bf[cur][0], bf[cur][1]);
-            mma_s8_m16n8k32(acc[mi][2 * nj + 1], af[mi], bf[cur][2], bf[cur][3]);
-        }
+        const int cur = nj & 1, nxt = cur ^ 1;
+        if (nj + 1 < 6) ldmatrix_x4(b1_0 + (nj + 1) * 1024, bf[nxt][0], bf[nxt][1], bf[nxt][2], bf[nxt][3]);
         if (nj == 5) {
-            // Tie mbar_arrive to final ldmatrix completion (bf[1][0]) so producer starts +512 cycles early.
             u32 dep;
             asm volatile("xor.b32 %0, %1, %1;" : "=r"(dep) : "r"(bf[1][0]) : "memory");
             __syncwarp();
-            if (lane == 0) mbar_arrive(empty_mbar + dep);
+            if (lane == 0) mbar_arrive(empty0 + dep);
+            mbar_wait_fast<0>(full1, phase);
+            ldmatrix_x4(b0_1, bf[nxt][0], bf[nxt][1], bf[nxt][2], bf[nxt][3]);
         }
-        if constexpr (DO_FOLD) {
-            if (nj > 0) g16_fold_pj(nj - 1, acc, p0, p1, p2, p3);
+#pragma unroll
+        for (int mi = 0; mi < 4; mi++) {
+            mma_s8_m16n8k32(acc[mi][2 * nj],     af[mi], bf[cur][0], bf[cur][1]);
+            mma_s8_m16n8k32(acc[mi][2 * nj + 1], af[mi], bf[cur][2], bf[cur][3]);
+            if (nj == 5) ldmatrix_x4(a0_1 + mi * 1024, af[mi][0], af[mi][1], af[mi][2], af[mi][3]);
         }
     }
-    if constexpr (DO_FOLD) {
-        g16_fold_pj(5, acc, p0, p1, p2, p3);
-        return lop3_xor(p0, p1, p2) ^ p3;
+
+    // Stage 1, Slice 0 (af & bf[0] already loaded -> zero Stage0->Stage1 bubble)
+    const u32 a1_1 = a1_0 + G15_STAGE_BYTES;
+    const u32 b1_1 = b1_0 + G15_STAGE_BYTES;
+#pragma unroll
+    for (int nj = 0; nj < 6; nj++) {
+        const int cur = nj & 1, nxt = cur ^ 1;
+        if (nj + 1 < 6) ldmatrix_x4(b0_1 + (nj + 1) * 1024, bf[nxt][0], bf[nxt][1], bf[nxt][2], bf[nxt][3]);
+        else            ldmatrix_x4(b1_1, bf[nxt][0], bf[nxt][1], bf[nxt][2], bf[nxt][3]);
+#pragma unroll
+        for (int mi = 0; mi < 4; mi++) {
+            mma_s8_m16n8k32(acc[mi][2 * nj],     af[mi], bf[cur][0], bf[cur][1]);
+            mma_s8_m16n8k32(acc[mi][2 * nj + 1], af[mi], bf[cur][2], bf[cur][3]);
+            if (nj == 5) ldmatrix_x4(a1_1 + mi * 1024, af[mi][0], af[mi][1], af[mi][2], af[mi][3]);
+        }
     }
-    return 0u;
+
+    // Stage 1, Slice 1 + Interleaved LOP3 Fold
+    u32 p0 = 0, p1 = 0, p2 = 0, p3 = 0;
+#pragma unroll
+    for (int nj = 0; nj < 6; nj++) {
+        const int cur = nj & 1, nxt = cur ^ 1;
+        if (nj + 1 < 6) ldmatrix_x4(b1_1 + (nj + 1) * 1024, bf[nxt][0], bf[nxt][1], bf[nxt][2], bf[nxt][3]);
+        if (nj == 5) {
+            u32 dep;
+            asm volatile("xor.b32 %0, %1, %1;" : "=r"(dep) : "r"(bf[1][0]) : "memory");
+            __syncwarp();
+            if (lane == 0) mbar_arrive(empty1 + dep);
+        }
+#pragma unroll
+        for (int mi = 0; mi < 4; mi++) {
+            mma_s8_m16n8k32(acc[mi][2 * nj],     af[mi], bf[cur][0], bf[cur][1]);
+            mma_s8_m16n8k32(acc[mi][2 * nj + 1], af[mi], bf[cur][2], bf[cur][3]);
+        }
+        if (nj > 0) g16_fold_pj(nj - 1, acc, p0, p1, p2, p3);
+    }
+    g16_fold_pj(5, acc, p0, p1, p2, p3);
+    return lop3_xor(p0, p1, p2) ^ p3;
 }
 #endif
 
@@ -553,8 +579,12 @@ k_pearl_gemm16_hop(const __grid_constant__ TmaDesc tmA, const __grid_constant__ 
             tslot++;
             if (cur == G16_END) break;
 
-            const int r_tile = static_cast<int>((cur % mt) * G15_BM);
-            const int c_tile = static_cast<int>((cur / mt) * G15_BN);
+            // Serpentine (row-snake) tile walk keeps edge rows of A' warm across column turns.
+            const u32 c_idx = cur / mt;
+            const u32 r_raw = cur - c_idx * mt;
+            const u32 r_idx = (c_idx & 1u) ? (mt - 1u - r_raw) : r_raw;
+            const int r_tile = static_cast<int>(r_idx * G15_BM);
+            const int c_tile = static_cast<int>(c_idx * G15_BN);
 #pragma unroll 1
             for (int kp = 0; kp < K_PAIRS; kp++) {
                 if (started) mbar_wait_fast<40>(empty0, phase);
@@ -587,10 +617,10 @@ k_pearl_gemm16_hop(const __grid_constant__ TmaDesc tmA, const __grid_constant__ 
         const u32 a_chunk = lane >> 4;
         const u32 b_row = (lane & 7) + (lane >> 4) * 8;
         const u32 b_chunk = (lane >> 3) & 1;
-        const u32 offA0 = g7_swz(wm * 64 + a_row, a_chunk);
-        const u32 offA1 = g7_swz(wm * 64 + a_row, 2 + a_chunk);
-        const u32 offB0 = G15_A_BYTES + g7_swz(wn * 96 + b_row, b_chunk);
-        const u32 offB1 = G15_A_BYTES + g7_swz(wn * 96 + b_row, 2 + b_chunk);
+        // Pin Stage-0 Slice-0 addresses; Slice-1 derives via ^ 32u (since chunk in {0, 1}).
+        u32 a0_0 = base + g7_swz(wm * 64 + a_row, a_chunk);
+        u32 b0_0 = base + G15_A_BYTES + g7_swz(wn * 96 + b_row, b_chunk);
+        asm volatile("" : "+r"(a0_0), "+r"(b0_0));
 
         int acc[4][12][4];
         u32 phase = 0;
@@ -614,11 +644,7 @@ k_pearl_gemm16_hop(const __grid_constant__ TmaDesc tmA, const __grid_constant__ 
 
 #pragma unroll 1
             for (int kp = 0; kp < K_PAIRS; kp++) {
-                mbar_wait_fast<0>(full0, phase);
-                g16_stage_bk64<false>(acc, base, offA0, offA1, offB0, offB1, empty0, lane);
-
-                mbar_wait_fast<0>(full1, phase);
-                const u32 word = g16_stage_bk64<true>(acc, base + G15_STAGE_BYTES, offA0, offA1, offB0, offB1, empty1, lane);
+                const u32 word = g16_pair_bk128(acc, a0_0, b0_0, full0, full1, empty0, empty1, phase, lane);
                 phase ^= 1u;
 
                 u32 *sp = s_tr + ((kp & 15) * 256 + tid);
@@ -630,8 +656,11 @@ k_pearl_gemm16_hop(const __grid_constant__ TmaDesc tmA, const __grid_constant__ 
 #pragma unroll
             for (int i = 0; i < 16; i++) m[i] = s_tr[i * 256 + tid];
 
-            const u32 row = (cur % mt) * G15_BM + wm * 64 + (lane >> 2);
-            const u32 col = (cur / mt) * G15_BN + wn * 96 + 2 * (lane & 3);
+            const u32 c_idx = cur / mt;
+            const u32 r_raw = cur - c_idx * mt;
+            const u32 r_idx = (c_idx & 1u) ? (mt - 1u - r_raw) : r_raw;
+            const u32 row = r_idx * G15_BM + wm * 64 + (lane >> 2);
+            const u32 col = c_idx * G15_BN + wn * 96 + 2 * (lane & 3);
             dev_jackpot_one(m, row, col, pow_key, bound, cand_count, cands);
             ntiles++;
         }
@@ -1002,8 +1031,8 @@ GpuProfile resolve_gpu_profile(const GpuInfo &info, int opt_k, int opt_m, int op
     if (prof.backend == KernelBackend::SM120_TMA_G16) {
         if (info.name.find("5070 Ti") != std::string::npos || info.l2_bytes >= (48u << 20)) {
             prof.k = 4096;
-            prof.m = 7680;   // searchM=7680 (logicalM=7681), A'=30MB pinned in 48MB L2 + 70*600 exact waves!
-            prof.n = 268800;
+            prof.m = 7680;   // searchM=7680 (logicalM=7681), A'=30MB LRU-hot in 48MB L2 + 70*1200 exact waves!
+            prof.n = 537600;
             prof.source = "builtin-5070ti/bigL2";
         } else {
             prof.k = 2048;
@@ -1024,8 +1053,8 @@ GpuProfile resolve_gpu_profile(const GpuInfo &info, int opt_k, int opt_m, int op
     }
 
     if (opt_k > 0) {
-        if (opt_k != 2048 && opt_k != 4096 && opt_k != 8192) {
-            throw std::runtime_error("supported --k values are 2048, 4096, or 8192");
+        if (opt_k != 2048 && opt_k != 4096 && opt_k != 8192 && opt_k != 16384) {
+            throw std::runtime_error("supported --k values are 2048, 4096, 8192, or 16384");
         }
         prof.k = opt_k;
         prof.source += "+cli-k";
@@ -1110,7 +1139,7 @@ static void configure_g16_smem(KernelFn fn, size_t smem_bytes, const char *tag) 
     cuda_check(cudaFuncSetAttribute(fn, cudaFuncAttributePreferredSharedMemoryCarveout, 100), tag);
 }
 
-PearlGpu::PearlGpu(int device_id, const GpuProfile &prof, bool blocking_sync, bool enable_l2_persist)
+PearlGpu::PearlGpu(int device_id, const GpuProfile &prof, bool blocking_sync, int l2_persist_mode)
     : impl_(std::make_unique<Impl>()), prof_(prof), blocking_sync_(blocking_sync) {
     impl_->device_id = device_id;
     cuda_check(cudaSetDevice(device_id), "cudaSetDevice");
@@ -1161,6 +1190,9 @@ PearlGpu::PearlGpu(int device_id, const GpuProfile &prof, bool blocking_sync, bo
     }
     cuda_check(cudaMalloc(&impl_->d_b_prime, bytes_b), "cudaMalloc(B')");
 
+    const bool enable_l2_persist = (l2_persist_mode < 0)
+        ? !(prof_.backend == KernelBackend::SM120_TMA_G16 && info_.l2_bytes >= (48u << 20))
+        : (l2_persist_mode > 0);
     if (enable_l2_persist && info_.sm_major >= 8 && info_.l2_persist_max_bytes > 0) {
         size_t persist_bytes = std::min(bytes_a, info_.l2_persist_max_bytes);
         size_t cap = (info_.l2_bytes * 3) / 4;
@@ -1196,9 +1228,10 @@ PearlGpu::PearlGpu(int device_id, const GpuProfile &prof, bool blocking_sync, bo
 
     if (prof_.backend == KernelBackend::SM120_TMA_G16) {
         switch (prof_.k) {
-            case 2048: configure_g16_smem(k_pearl_gemm16_hop<2048>, Impl::G16_SMEM_BYTES, "smem g16_2048"); break;
-            case 4096: configure_g16_smem(k_pearl_gemm16_hop<4096>, Impl::G16_SMEM_BYTES, "smem g16_4096"); break;
-            case 8192: configure_g16_smem(k_pearl_gemm16_hop<8192>, Impl::G16_SMEM_BYTES, "smem g16_8192"); break;
+            case 2048:  configure_g16_smem(k_pearl_gemm16_hop<2048>,  Impl::G16_SMEM_BYTES, "smem g16_2048");  break;
+            case 4096:  configure_g16_smem(k_pearl_gemm16_hop<4096>,  Impl::G16_SMEM_BYTES, "smem g16_4096");  break;
+            case 8192:  configure_g16_smem(k_pearl_gemm16_hop<8192>,  Impl::G16_SMEM_BYTES, "smem g16_8192");  break;
+            case 16384: configure_g16_smem(k_pearl_gemm16_hop<16384>, Impl::G16_SMEM_BYTES, "smem g16_16384"); break;
             default: throw std::runtime_error("unsupported k");
         }
         impl_->tmA[0] = make_tma_2d(impl_->d_a_prime[0], search_m(), prof_.k, G15_BM, 64,
@@ -1408,6 +1441,11 @@ void PearlGpu::generate_noised_gpu(const std::array<uint8_t, 32> &seed,
                 impl_->d_job_small, impl_->d_job_small + 8, static_cast<u32>(rows),
                 8192u, out, impl_->d_abort, impl_->d_job_small + 16);
             break;
+        case 16384:
+            k_noise_fused<16384><<<grid, NF_THREADS, 0, st>>>(
+                impl_->d_job_small, impl_->d_job_small + 8, static_cast<u32>(rows),
+                16384u, out, impl_->d_abort, impl_->d_job_small + 16);
+            break;
         default: throw std::runtime_error("unsupported k");
     }
 }
@@ -1502,6 +1540,11 @@ PendingAttempt PearlGpu::launch_pipelined(uint64_t nonce, const U256 &bound) {
                 slot.d_small, slot.d_small + 8, static_cast<u32>(search_m()), 8192u, a_buf,
                 impl_->d_abort, slot.d_small + 27);
             break;
+        case 16384:
+            k_noise_fused<16384><<<nf_grid, NF_THREADS, 0, prep_st>>>(
+                slot.d_small, slot.d_small + 8, static_cast<u32>(search_m()), 16384u, a_buf,
+                impl_->d_abort, slot.d_small + 27);
+            break;
         default: throw std::runtime_error("unsupported k");
     }
 
@@ -1533,9 +1576,10 @@ PendingAttempt PearlGpu::launch_pipelined(uint64_t nonce, const U256 &bound) {
                 impl_->d_ws16, slot.d_small, slot.d_small + 16, slot.d_small + 24, slot.d_cands, impl_->d_abort);
         };
         switch (prof_.k) {
-            case 2048: launch16(std::integral_constant<int, 2048>{}); break;
-            case 4096: launch16(std::integral_constant<int, 4096>{}); break;
-            case 8192: launch16(std::integral_constant<int, 8192>{}); break;
+            case 2048:  launch16(std::integral_constant<int, 2048>{});  break;
+            case 4096:  launch16(std::integral_constant<int, 4096>{});  break;
+            case 8192:  launch16(std::integral_constant<int, 8192>{});  break;
+            case 16384: launch16(std::integral_constant<int, 16384>{}); break;
             default: throw std::runtime_error("unsupported k");
         }
     } else if (prof_.backend == KernelBackend::SM80_CPASYNC) {
@@ -1547,9 +1591,10 @@ PendingAttempt PearlGpu::launch_pipelined(uint64_t nonce, const U256 &bound) {
                 slot.d_small, slot.d_small + 16, slot.d_small + 24, slot.d_cands, impl_->d_abort);
         };
         switch (prof_.k) {
-            case 2048: launch80(std::integral_constant<int, 2048>{}); break;
-            case 4096: launch80(std::integral_constant<int, 4096>{}); break;
-            case 8192: launch80(std::integral_constant<int, 8192>{}); break;
+            case 2048:  launch80(std::integral_constant<int, 2048>{});  break;
+            case 4096:  launch80(std::integral_constant<int, 4096>{});  break;
+            case 8192:  launch80(std::integral_constant<int, 8192>{});  break;
+            case 16384: launch80(std::integral_constant<int, 16384>{}); break;
             default: throw std::runtime_error("unsupported k");
         }
     } else {
@@ -1561,9 +1606,10 @@ PendingAttempt PearlGpu::launch_pipelined(uint64_t nonce, const U256 &bound) {
                 slot.d_small, slot.d_small + 16, slot.d_small + 24, slot.d_cands, impl_->d_abort);
         };
         switch (prof_.k) {
-            case 2048: launch75(std::integral_constant<int, 2048>{}); break;
-            case 4096: launch75(std::integral_constant<int, 4096>{}); break;
-            case 8192: launch75(std::integral_constant<int, 8192>{}); break;
+            case 2048:  launch75(std::integral_constant<int, 2048>{});  break;
+            case 4096:  launch75(std::integral_constant<int, 4096>{});  break;
+            case 8192:  launch75(std::integral_constant<int, 8192>{});  break;
+            case 16384: launch75(std::integral_constant<int, 16384>{}); break;
             default: throw std::runtime_error("unsupported k");
         }
     }

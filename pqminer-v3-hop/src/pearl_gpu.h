@@ -69,7 +69,8 @@ public:
     static constexpr int MAX_CANDIDATES = 64;
     static constexpr int8_t SIGNAL = PearlPow::CONSTANT64; // 64 (0x40): enables borrow-free SWAR expansion
 
-    PearlGpu(int device_id, const GpuProfile &prof, bool blocking_sync = true, bool enable_l2_persist = true);
+    // l2_persist_mode: -1=auto (disabled on sm_120 >=48 MiB L2), 0=off, 1=force on
+    PearlGpu(int device_id, const GpuProfile &prof, bool blocking_sync = true, int l2_persist_mode = -1);
     ~PearlGpu();
 
     PearlGpu(const PearlGpu &) = delete;
