@@ -177,11 +177,12 @@ class TestBreakevenMath(unittest.TestCase):
             self.assertGreater(d_be_hop, 0.0, msg=name)
             results_pqhop[name] = d_be_hop
 
-        # Verify calibrated P9/P10 reference anchors
-        self.assertEqual(pg.GPU_PROFILES["5070ti"].neb_mh, 262.1)
+        # Verify calibrated P11 lut23 reference anchors (>=8GB vs 6GB 2060 P10 fallback)
+        self.assertEqual(pg.GPU_PROFILES["5070ti"].neb_mh, 850.0)
         self.assertEqual(pg.GPU_PROFILES["5070ti"].pqhop_th, 192.4)
-        self.assertEqual(pg.GPU_PROFILES["2080ti"].neb_mh, 90.8)
-        self.assertEqual(pg.GPU_PROFILES["3080ti"].neb_mh, 171.0)
+        self.assertEqual(pg.GPU_PROFILES["2070s"].neb_mh, 278.7)
+        self.assertEqual(pg.GPU_PROFILES["2060"].neb_mh, 36.8)
+        self.assertEqual(pg.GPU_PROFILES["3080ti"].neb_mh, 554.6)
         self.assertEqual(pg.GPU_PROFILES["3080ti"].pqhop_th, 92.6)
         # 5090D has cut-down compute/Pearl TH (318.2 vs 448.2) so its NEB breakeven D_be is higher than 5090
         self.assertGreater(results_peak["5090d"], results_peak["5090"])
@@ -699,7 +700,7 @@ class TestCliAndLogHealth(unittest.TestCase):
 
         # Dry-run with --neb-keep-warm on shock-trap (PURE post-30420 -> warm-yield) then dip (active)
         polls = iter([
-            {"network": {"height": 30420, "difficulty": 2.0e14, "reward_to_miners": 1900000000}},
+            {"network": {"height": 30420, "difficulty": 1.0e15, "reward_to_miners": 1900000000}},
             {"network": {"height": 30425, "difficulty": 4.0e12, "reward_to_miners": 1900000000}},
         ])
 
@@ -747,7 +748,7 @@ class TestCliAndLogHealth(unittest.TestCase):
         )
         ctrl = pg.ProfitGuardController(cfg)
         market = make_market(prl_usd_day=3.00, neb_usd=0.35)
-        ctrl.step(make_neb(30420, difficulty=2.0e14), market, now=10.0)
+        ctrl.step(make_neb(30420, difficulty=1.0e15), market, now=10.0)
         self.assertTrue(pg.should_keep_neb_warm(cfg, ctrl, now=10.0))
 
         # Fatal rc=2 sets crash_cooldown_until -> should_keep_neb_warm must immediately turn False
@@ -759,7 +760,7 @@ class TestCliAndLogHealth(unittest.TestCase):
         # End-to-end run_guard check: warm-yield hits rc=2 on tick 2 -> must stop_neb and NOT respawn
         def fake_fetch(url: str, timeout: float = 8.0) -> dict:
             if url == pg.INNOVLAB_STATS_URL:
-                return {"network": {"height": 30420, "difficulty": 2.0e14, "reward_to_miners": 1900000000}}
+                return {"network": {"height": 30420, "difficulty": 1.0e15, "reward_to_miners": 1900000000}}
             if url == pg.HEROMINERS_NEB_STATS_URL:
                 return {"charts": {"price": [[0, 0.35]]}}
             if url == pg.HEROMINERS_PEARL_STATS_URL:
