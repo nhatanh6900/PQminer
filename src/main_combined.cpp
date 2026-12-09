@@ -1824,7 +1824,7 @@ static int run_combined_bench(const char *dataset_path, const char *models_json_
     comb_set_job(eng, hdr, hard_tgt);
     comb_set_abort(eng, 0u);
 
-    const uint32_t b_sizes[8] = { 1048576u, 33554432u, 16777216u, 33554432u, 33554432u, 33554432u, 67108864u, 33554432u };
+    const uint32_t b_sizes[8] = { 1048576u, 33554432u, 67108864u, 67108864u, 33554432u, 33554432u, 67108864u, 33554432u };
     printf("\n=== RTX GPU COMBINED-TICKET BENCHMARK (Mainnet Live Models M0=%u M1=%u) ===\n", M0, M1);
     for (int i = 0; i < 8; ++i) {
         std::vector<uint32_t> hits;
@@ -2311,8 +2311,8 @@ int main(int argc, char **argv) {
         if (batch == 0) {
             switch (active_strat) {
                 case COMB_HONEST:       batch = 524288u;   break;
-                case COMB_HYBRID_K4_K2: batch = 16777216u; break;
-                case COMB_CROSS_L:      batch = 33554432u; break;
+                case COMB_HYBRID_K4_K2: batch = 67108864u; break;
+                case COMB_CROSS_L:      batch = 67108864u; break;
                 case COMB_HYBRID_K2_K4: batch = 33554432u; break;
                 case COMB_HYBRID_K3_K2: batch = 33554432u; break;
                 case COMB_HYBRID_K4_K1: batch = 33554432u; break;
