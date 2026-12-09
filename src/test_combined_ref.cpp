@@ -602,8 +602,8 @@ int main(int argc, char **argv) {
         const BenchItem items[] = {
             { "honest",      COMB_HONEST,       -1,  1048576u },
             { "hybrid41",    COMB_HYBRID_K4_K1, -1, 33554432u },
-            { "hybrid42",    COMB_HYBRID_K4_K2, -1, 67108864u },
-            { "cross_l",     COMB_CROSS_L,      -1, 67108864u },
+            { "hybrid42",    COMB_HYBRID_K4_K2, -1, 134217728u },
+            { "cross_l",     COMB_CROSS_L,      -1, 134217728u },
             { "hybrid24",    COMB_HYBRID_K2_K4, -1, 33554432u },
             { "ie2_k3(auto)",COMB_IE2_K3,       -1, 33554432u },
             { "ie2_k3(m=0)", COMB_IE2_K3,        0, 33554432u },

@@ -177,10 +177,10 @@ class TestBreakevenMath(unittest.TestCase):
             self.assertGreater(d_be_hop, 0.0, msg=name)
             results_pqhop[name] = d_be_hop
 
-        # Verify calibrated P7 reference anchors
-        self.assertEqual(pg.GPU_PROFILES["5070ti"].neb_mh, 252.6)
+        # Verify calibrated P8 reference anchors
+        self.assertEqual(pg.GPU_PROFILES["5070ti"].neb_mh, 258.7)
         self.assertEqual(pg.GPU_PROFILES["5070ti"].pqhop_th, 192.4)
-        self.assertEqual(pg.GPU_PROFILES["2080ti"].neb_mh, 86.1)
+        self.assertEqual(pg.GPU_PROFILES["2080ti"].neb_mh, 87.8)
         # 5090D has cut-down compute/Pearl TH (318.2 vs 448.2) so its NEB breakeven D_be is higher than 5090
         self.assertGreater(results_peak["5090d"], results_peak["5090"])
         # Under pqminer-v3-hop (no Turing/Ampere INT8 IMMA parity), 2080 Ti has higher NEB D_be than 5070 Ti
