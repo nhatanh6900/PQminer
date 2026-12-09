@@ -59,7 +59,7 @@ DEFAULT_FAILOVER_FEE = 0.01 # HeroMiners 1% (0.00 for local solo node)
 DEFAULT_PEARL_FEE = 0.01    # HeroMiners Pearl 1%
 DEFAULT_PEAK_DEV_FEE = 0.02  # PeakMiner 2% dev fee
 DEFAULT_PQHOP_DEV_FEE = 0.00 # pqminer-v3-hop 0% dev fee
-DEFAULT_ELEC_USD_KWH = 0.115  # ~3,000 VND/kWh
+DEFAULT_ELEC_USD_KWH = 0.0  # Free electricity (override via --elec-usd-kwh)
 
 # API endpoints
 INNOVLAB_STATS_URL = "https://neb.innovlab.cc/api/v1/stats"
@@ -1758,7 +1758,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> GuardConfig:
         "--elec-usd-kwh",
         type=float,
         default=DEFAULT_ELEC_USD_KWH,
-        help="Electricity cost in USD/kWh (default: 0.115 ~= 3,000 VND/kWh)",
+        help="Electricity cost in USD/kWh (default: 0.0 = free electricity)",
     )
     parser.add_argument("--fork-height", type=int, default=FORK_HEIGHT)
     parser.add_argument("--neb-poll-s", type=float, default=DEFAULT_NEB_POLL_S)
