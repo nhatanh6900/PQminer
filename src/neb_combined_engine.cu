@@ -122,6 +122,24 @@ struct CombLut23Params {
 };
 __constant__ CombLut23Params c_lut23;
 
+struct CombS1Queues;
+struct CombS1Params {
+    const uint32_t     *d_bits0;
+    const uint32_t     *d_bits1;
+    const uint16_t     *d_aid0;
+    const uint16_t     *d_aid1;
+    const uint32_t     *d_d5m0;
+    const uint32_t     *d_single0;
+    const uint32_t     *d_single1;
+    const uint32_t     *d_pair0;
+    const uint32_t     *d_pair1;
+    const uint32_t     *d_triple1;
+    const CombS1Queues *d_qs[2];
+    uint32_t           *d_hits[2];
+    uint32_t            N0, N1, M0, M1, R1, m3_max, max_hits;
+};
+__constant__ CombS1Params c_s1;
+
 // ============================================================================
 // Fast PTX Rotations & BLAKE3 / ChaCha8 Primitives
 // ============================================================================
@@ -2332,492 +2350,6 @@ __device__ __forceinline__ uint32_t c_chacha8_extract_selp(
     return cnt;
 }
 
-// ============================================================================
-// STAGE 1 (P5): FMA-Pipe + 1-Byte SMEM + CROSS_L s_wq_k0 + Multi-Queue Routing
-// - Lean 2,048 B s_wq_nonce (+ 512 B s_wq_k0 for CROSS_L) keeps 76-78r / 0 B spill!
-// - Zero-double-eval 5-queue routing (d_lut_q, eval0_q3, eval0_q4, eval1_q3, eval1_q4)
-//   plus fused K1_K1 and M0>6144 fallback cleanly pruned per CombS1Mode.
-// ============================================================================
-#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 1000)
-#define NEB_STAGE1_LB(FUSED) __launch_bounds__(256, 3)
-#else
-#define NEB_STAGE1_LB(FUSED) __launch_bounds__(256, 4)
-#endif
-
-#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800)
-#define NEB_S1_DRAIN_NOINLINE __noinline__
-#else
-#define NEB_S1_DRAIN_NOINLINE __forceinline__
-#endif
-
-enum CombS1Mode : int {
-    S1_FUSED_K11    = 0,
-    S1_LUT_K2_K2    = 1,
-    S1_IE2_K3       = 2,
-    S1_SPLIT_K4     = 3,
-    S1_FALLBACK_K4  = 4,
-    S1_CROSS_L      = 5,
-    S1_HYBRID_K2_K4 = 6,
-    S1_FUSED_LUT23  = 7,
-    S1_LUT_K2_K3    = 8,
-    S1_HYBRID_K3_K3 = 9,
-    S1_IE3_M0_LUT3  = 10
-};
-
-template <int K0_MAX, int K1_MAX, int S1_MODE, bool SLOT0_FIRST, bool SMALL_L2 = false>
-static __device__ NEB_S1_DRAIN_NOINLINE CandJob c_stage1_eval_cand(
-    uint32_t nonce,
-    uint32_t k0_hint,
-    uint32_t N0, uint32_t N1,
-    const uint32_t *__restrict__ d_bits0,
-    const uint32_t *__restrict__ d_bits1,
-    const uint16_t *__restrict__ d_aid0,
-    const uint16_t *__restrict__ d_aid1,
-    const uint32_t *__restrict__ d_d5m0,
-    uint32_t m3_max,
-    const uint32_t *__restrict__ d_single0,
-    const uint32_t *__restrict__ d_single1,
-    uint32_t M0, uint32_t M1, uint32_t R1,
-    const uint32_t *__restrict__ d_pair0,
-    const uint32_t *__restrict__ d_pair1,
-    const uint32_t *__restrict__ d_triple1,
-    uint32_t *__restrict__ d_hits,
-    uint32_t max_hits,
-    uint32_t k_one)
-{
-    uint32_t key[8];
-    c_b3_header_key_fma(c_pre, nonce, key, k_one);
-
-    uint32_t r0 = 0u, r1 = 0u, r2 = 0u, r3 = 0u;
-    uint32_t k0 = 0u, k1 = 0u;
-    uint32_t b0 = 0u, b1 = 0u, b2 = 0u, b3 = 0u;
-    uint32_t c0 = 0u, c1 = 0u, c2 = 0u, c3 = 0u;
-    bool pass_both = false;
-    static constexpr bool USE_TRIPLE1 = (S1_MODE == S1_FUSED_LUT23 || S1_MODE == S1_LUT_K2_K3 || S1_MODE == S1_HYBRID_K3_K3 || S1_MODE == S1_IE3_M0_LUT3);
-
-    if constexpr (S1_MODE == S1_CROSS_L) {
-        // Cross-L zero-waste drain: k0_hint (0..4) selects exact k1_allow (4 if k0<=2 else 2) BEFORE CC8<1>!
-        const uint32_t k1_allow = (k0_hint <= 2u) ? 4u : 2u;
-        k1 = c_chacha8_extract_selp<1u, 4>(key, N1, d_bits1, k_one, r0, r1, r2, r3);
-        if (k1 <= k1_allow) {
-            if (k1 >= 1u) c0 = (uint32_t)__ldg(&d_aid1[r0]);
-            if (k1 >= 2u) c1 = (uint32_t)__ldg(&d_aid1[r1]);
-            if (k1 >= 3u) c2 = (uint32_t)__ldg(&d_aid1[r2]);
-            if (k1 >= 4u) c3 = (uint32_t)__ldg(&d_aid1[r3]);
-            k0 = c_chacha8_extract_selp<0u, 4>(key, N0, d_bits0, k_one, r0, r1, r2, r3);
-            if (k0 <= 4u && ((k0 <= 2u && k1 <= 4u) || k1 <= 2u)) {
-                if (k0 >= 1u) b0 = (uint32_t)__ldg(&d_aid0[r0]);
-                if (k0 >= 2u) b1 = (uint32_t)__ldg(&d_aid0[r1]);
-                if (k0 >= 3u) b2 = (uint32_t)__ldg(&d_aid0[r2]);
-                if (k0 >= 4u) b3 = (uint32_t)__ldg(&d_aid0[r3]);
-                pass_both = true;
-            }
-        }
-    } else if constexpr (S1_MODE == S1_HYBRID_K2_K4) {
-        (void)k0_hint;
-        k1 = c_chacha8_extract_selp<1u, 4>(key, N1, d_bits1, k_one, r0, r1, r2, r3);
-        if (k1 <= 4u) {
-            if (k1 >= 1u) c0 = (uint32_t)__ldg(&d_aid1[r0]);
-            if (k1 >= 2u) c1 = (uint32_t)__ldg(&d_aid1[r1]);
-            if (k1 >= 3u) c2 = (uint32_t)__ldg(&d_aid1[r2]);
-            if (k1 >= 4u) c3 = (uint32_t)__ldg(&d_aid1[r3]);
-            k0 = c_chacha8_extract_selp<0u, 2>(key, N0, d_bits0, k_one, r0, r1, r2, r3);
-            if (k0 <= 2u) {
-                if (k0 >= 1u) b0 = (uint32_t)__ldg(&d_aid0[r0]);
-                if (k0 >= 2u) b1 = (uint32_t)__ldg(&d_aid0[r1]);
-                pass_both = true;
-            }
-        }
-    } else if constexpr (SLOT0_FIRST && (S1_MODE != S1_IE2_K3)) {
-        (void)k0_hint;
-        // Slot 0 already passed in outer loop -> check Slot 1 FIRST (including c0<c1<c2<R1 for USE_TRIPLE1)!
-        k1 = c_chacha8_extract_selp<1u, K1_MAX>(key, N1, d_bits1, k_one, r0, r1, r2, r3);
-        bool ok1 = (k1 <= (uint32_t)K1_MAX);
-        if (ok1) {
-            if (k1 >= 1u) c0 = (uint32_t)__ldg(&d_aid1[r0]);
-            if (k1 >= 2u) c1 = (uint32_t)__ldg(&d_aid1[r1]);
-            if constexpr (USE_TRIPLE1) {
-                if (k1 == 3u) {
-                    c2 = (uint32_t)__ldg(&d_aid1[r2]);
-                    if (c0 > c1) { uint32_t t = c0; c0 = c1; c1 = t; }
-                    if (c1 > c2) { uint32_t t = c1; c1 = c2; c2 = t; }
-                    if (c0 > c1) { uint32_t t = c0; c0 = c1; c1 = t; }
-                    if (c2 >= R1 || c0 == c1 || c1 == c2) ok1 = false;
-                }
-            }
-        }
-        if (ok1) {
-            k0 = c_chacha8_extract_selp<0u, K0_MAX>(key, N0, d_bits0, k_one, r0, r1, r2, r3);
-            bool ok0 = (k0 <= (uint32_t)K0_MAX);
-            if (ok0) {
-                if (k0 >= 1u) b0 = (uint32_t)__ldg(&d_aid0[r0]);
-                if (k0 >= 2u) b1 = (uint32_t)__ldg(&d_aid0[r1]);
-                if constexpr (K0_MAX >= 3) if (k0 >= 3u) b2 = (uint32_t)__ldg(&d_aid0[r2]);
-                if constexpr (K0_MAX >= 4) if (k0 >= 4u) b3 = (uint32_t)__ldg(&d_aid0[r3]);
-                if constexpr (S1_MODE == S1_IE3_M0_LUT3) {
-                    if (k0 == 3u) {
-                        if ((__ldg(&d_d5m0[b0]) & __ldg(&d_d5m0[b1]) & __ldg(&d_d5m0[b2])) != 0u) ok0 = false;
-                    }
-                }
-                pass_both = ok0;
-            }
-        }
-    } else if constexpr (SLOT0_FIRST && (S1_MODE == S1_IE2_K3)) {
-        (void)k0_hint;
-        // IE2_K3: Filter k0==3 via d_d5m0 BEFORE running Slot 1 ChaCha8<1> extraction.
-        k0 = c_chacha8_extract_selp<0u, K0_MAX>(key, N0, d_bits0, k_one, r0, r1, r2, r3);
-        bool ok0 = (k0 <= (uint32_t)K0_MAX);
-        if (ok0) {
-            if (k0 >= 1u) b0 = (uint32_t)__ldg(&d_aid0[r0]);
-            if (k0 >= 2u) b1 = (uint32_t)__ldg(&d_aid0[r1]);
-            if (k0 >= 3u) b2 = (uint32_t)__ldg(&d_aid0[r2]);
-            if (k0 == 3u) {
-                const uint32_t m_all3 = __ldg(&d_d5m0[b0]) & __ldg(&d_d5m0[b1]) & __ldg(&d_d5m0[b2]);
-                if ((uint32_t)__popc(m_all3) > m3_max) ok0 = false;
-            }
-        }
-        if (ok0) {
-            k1 = c_chacha8_extract_selp<1u, K1_MAX>(key, N1, d_bits1, k_one, r0, r1, r2, r3);
-            if (k1 <= (uint32_t)K1_MAX) {
-                if (k1 >= 1u) c0 = (uint32_t)__ldg(&d_aid1[r0]);
-                if (k1 >= 2u) c1 = (uint32_t)__ldg(&d_aid1[r1]);
-                pass_both = true;
-            }
-        }
-    } else {
-        (void)k0_hint;
-        k1 = c_chacha8_extract_selp<1u, K1_MAX>(key, N1, d_bits1, k_one, r0, r1, r2, r3);
-        bool ok1 = (k1 <= (uint32_t)K1_MAX);
-        if (ok1) {
-            if (k1 >= 1u) c0 = (uint32_t)__ldg(&d_aid1[r0]);
-            if (k1 >= 2u) c1 = (uint32_t)__ldg(&d_aid1[r1]);
-            if constexpr (USE_TRIPLE1) {
-                if (k1 == 3u) {
-                    c2 = (uint32_t)__ldg(&d_aid1[r2]);
-                    if (c0 > c1) { uint32_t t = c0; c0 = c1; c1 = t; }
-                    if (c1 > c2) { uint32_t t = c1; c1 = c2; c2 = t; }
-                    if (c0 > c1) { uint32_t t = c0; c0 = c1; c1 = t; }
-                    if (c2 >= R1 || c0 == c1 || c1 == c2) ok1 = false;
-                }
-            }
-        }
-        if (ok1) {
-            k0 = c_chacha8_extract_selp<0u, K0_MAX>(key, N0, d_bits0, k_one, r0, r1, r2, r3);
-            bool ok0 = (k0 <= (uint32_t)K0_MAX);
-            if (ok0) {
-                if (k0 >= 1u) b0 = (uint32_t)__ldg(&d_aid0[r0]);
-                if (k0 >= 2u) b1 = (uint32_t)__ldg(&d_aid0[r1]);
-                if constexpr (K0_MAX >= 3) if (k0 >= 3u) b2 = (uint32_t)__ldg(&d_aid0[r2]);
-                if constexpr (K0_MAX >= 4) if (k0 >= 4u) b3 = (uint32_t)__ldg(&d_aid0[r3]);
-                if constexpr (S1_MODE == S1_IE2_K3) {
-                    if (k0 == 3u) {
-                        const uint32_t m_all3 = __ldg(&d_d5m0[b0]) & __ldg(&d_d5m0[b1]) & __ldg(&d_d5m0[b2]);
-                        if ((uint32_t)__popc(m_all3) > m3_max) ok0 = false;
-                    }
-                }
-            }
-            pass_both = ok0;
-        }
-    }
-
-    if constexpr (S1_MODE == S1_FUSED_K11) {
-        (void)M0; (void)M1; (void)R1; (void)d_pair0; (void)d_pair1; (void)d_triple1;
-        if (pass_both) {
-            uint32_t dig0[8], dig1[8];
-            if (k0 == 0u) {
-                #pragma unroll
-                for (int j = 0; j < 8; ++j) dig0[j] = c_D0[j];
-            } else {
-                #pragma unroll
-                for (int j = 0; j < 8; ++j) dig0[j] = __ldg(&d_single0[(size_t)b0 * 8u + j]);
-            }
-            if (k1 == 0u) {
-                #pragma unroll
-                for (int j = 0; j < 8; ++j) dig1[j] = c_D0[j];
-            } else {
-                #pragma unroll
-                for (int j = 0; j < 8; ++j) dig1[j] = __ldg(&d_single1[(size_t)c0 * 8u + j]);
-            }
-            if (c_b3_combined_le_fast(dig0, dig1, key, k_one)) {
-                c_record_hit(nonce, d_hits, max_hits);
-            }
-        }
-        return CandJob{nonce, 0u, 0u, pass_both ? 0u : 0xFFFFFFFFu};
-    } else if constexpr (S1_MODE == S1_FUSED_LUT23) {
-        if (pass_both) {
-            uint32_t dig0[8], dig1[8];
-            if (k0 == 0u) {
-                #pragma unroll
-                for (int j = 0; j < 8; ++j) dig0[j] = c_D0[j];
-            } else if (k0 == 1u) {
-                const uint4 *sp = reinterpret_cast<const uint4*>(&d_single0[(size_t)b0 * 8u]);
-                const uint4 v0 = __ldg(&sp[0]), v1 = __ldg(&sp[1]);
-                dig0[0]=v0.x; dig0[1]=v0.y; dig0[2]=v0.z; dig0[3]=v0.w;
-                dig0[4]=v1.x; dig0[5]=v1.y; dig0[6]=v1.z; dig0[7]=v1.w;
-            } else {
-                if (b0 > b1) { uint32_t t = b0; b0 = b1; b1 = t; }
-                c_ld_pair0_32B_p5(&d_pair0[neb_pair_idx(b0, b1, M0) * 8ull], dig0);
-            }
-            if (k1 == 0u) {
-                #pragma unroll
-                for (int j = 0; j < 8; ++j) dig1[j] = c_D0[j];
-            } else if (k1 == 1u) {
-                const uint4 *sp = reinterpret_cast<const uint4*>(&d_single1[(size_t)c0 * 8u]);
-                const uint4 v0 = __ldg(&sp[0]), v1 = __ldg(&sp[1]);
-                dig1[0]=v0.x; dig1[1]=v0.y; dig1[2]=v0.z; dig1[3]=v0.w;
-                dig1[4]=v1.x; dig1[5]=v1.y; dig1[6]=v1.z; dig1[7]=v1.w;
-            } else if (k1 == 2u) {
-                if (c0 > c1) { uint32_t t = c0; c0 = c1; c1 = t; }
-                const uint4 *pp = reinterpret_cast<const uint4*>(&d_pair1[neb_pair_idx(c0, c1, M1) * 8ull]);
-                const uint4 v0 = c_ld_pair1_v4<SMALL_L2>(&pp[0]), v1 = c_ld_pair1_v4<SMALL_L2>(&pp[1]);
-                dig1[0]=v0.x; dig1[1]=v0.y; dig1[2]=v0.z; dig1[3]=v0.w;
-                dig1[4]=v1.x; dig1[5]=v1.y; dig1[6]=v1.z; dig1[7]=v1.w;
-            } else {
-                c_ld_pair0_32B_p5(&d_triple1[neb_triple_idx(c0, c1, c2) * 8ull], dig1);
-            }
-            if (c_b3_combined_le_fast(dig0, dig1, key, k_one)) {
-                c_record_hit(nonce, d_hits, max_hits);
-            }
-        }
-        return CandJob{nonce, 0u, 0u, pass_both ? 0u : 0xFFFFFFFFu};
-    } else {
-        (void)M0; (void)M1; (void)d_pair0; (void)d_pair1; (void)d_triple1;
-        (void)d_single0; (void)d_single1; (void)d_hits; (void)max_hits;
-        if constexpr (!USE_TRIPLE1) (void)R1;
-        if (!pass_both) return CandJob{nonce, 0u, 0u, 0xFFFFFFFFu};
-
-        if constexpr (S1_MODE == S1_CROSS_L || S1_MODE == S1_HYBRID_K2_K4) {
-            if (k0 <= 2u && k1 >= 3u) {
-                // SWAP_SLOTS packing: a0_01/a0_23 = Slot 1 eval indices (c0..c3), a1_k = Slot 0 LUT (b0,b1,k1,k0) + bit31 swap flag
-                return CandJob{
-                    nonce,
-                    c0 | (c1 << 16),
-                    c2 | (c3 << 16),
-                    (b0 & 0x1FFFu) | ((b1 & 0x1FFFu) << 13) | (k1 << 26) | (k0 << 29) | 0x80000000u
-                };
-            }
-        }
-        return CandJob{
-            nonce,
-            b0 | (b1 << 16),
-            USE_TRIPLE1 ? ((b2 & 0xFFFFu) | ((c2 & 0x1FFFu) << 16)) : (b2 | (b3 << 16)),
-            (c0 & 0x1FFFu) | ((c1 & 0x1FFFu) << 13) | (k0 << 26) | (k1 << 29)
-        };
-    }
-}
-
-template <int K0_MAX, int K1_MAX, int S1_MODE, bool SLOT0_FIRST, bool SMALL_L2 = false>
-static __device__ __forceinline__ void c_stage1_drain_warp(
-    uint32_t n_valid, uint32_t lane,
-    const uint32_t *__restrict__ wq_w, const uint8_t *__restrict__ wq_k0,
-    uint32_t N0, uint32_t N1,
-    const uint32_t *__restrict__ d_bits0, const uint32_t *__restrict__ d_bits1,
-    const uint16_t *__restrict__ d_aid0, const uint16_t *__restrict__ d_aid1,
-    const uint32_t *__restrict__ d_d5m0, uint32_t m3_max,
-    const uint32_t *__restrict__ d_single0, const uint32_t *__restrict__ d_single1,
-    uint32_t M0, uint32_t M1, uint32_t R1,
-    const uint32_t *__restrict__ d_pair0, const uint32_t *__restrict__ d_pair1, const uint32_t *__restrict__ d_triple1,
-    const CombS1Queues *__restrict__ d_qs,
-    uint32_t *__restrict__ d_hits, uint32_t max_hits, uint32_t k_one,
-    uint32_t &fused_eval)
-{
-    if (n_valid == 0u) return;
-    CandJob job{0u, 0u, 0u, 0xFFFFFFFFu};
-    if (lane < n_valid) {
-        const uint32_t nonce = wq_w[lane];
-        const uint32_t k0_hint = (S1_MODE == S1_CROSS_L) ? (uint32_t)wq_k0[lane] : 0u;
-        job = c_stage1_eval_cand<K0_MAX, K1_MAX, S1_MODE, SLOT0_FIRST, SMALL_L2>(
-            nonce, k0_hint, N0, N1, d_bits0, d_bits1, d_aid0, d_aid1, d_d5m0, m3_max,
-            d_single0, d_single1, M0, M1, R1, d_pair0, d_pair1, d_triple1, d_hits, max_hits, k_one);
-    }
-
-    if constexpr (S1_MODE == S1_FUSED_K11 || S1_MODE == S1_FUSED_LUT23) {
-        (void)d_qs;
-        const uint32_t pmask = __ballot_sync(0xFFFFFFFFu, job.a1_k != 0xFFFFFFFFu);
-        if (pmask) fused_eval += (uint32_t)__popc(pmask);
-    } else {
-        uint32_t qid = 0u;
-        if (job.a1_k != 0xFFFFFFFFu) {
-            const uint32_t k_ev = (job.a1_k >> 26) & 7u;
-            if constexpr (S1_MODE == S1_CROSS_L || S1_MODE == S1_HYBRID_K2_K4) {
-                if (job.a1_k & 0x80000000u) {
-                    qid = (k_ev == 3u) ? 4u : 5u;
-                    job.a1_k &= 0x7FFFFFFFu;
-                }
-            }
-            if (qid == 0u) {
-                const uint32_t lut_thresh = (S1_MODE == S1_FALLBACK_K4) ? 1u : 2u;
-                if (k_ev <= lut_thresh) qid = 1u;
-                else if constexpr (S1_MODE == S1_FALLBACK_K4) qid = 3u;
-                else qid = (k_ev == 3u) ? 2u : 3u;
-            }
-        }
-        uint32_t *__restrict__ cnts = d_qs->q_cnts;
-        auto push_q = [&](uint32_t target_qid, CandJob *q_ptr, uint32_t cap, uint32_t cnt_idx) {
-            const uint32_t mask = __ballot_sync(0xFFFFFFFFu, qid == target_qid);
-            if (mask) {
-                const uint32_t cnt = (uint32_t)__popc(mask);
-                uint32_t base = 0u;
-                if (lane == 0u) base = atomicAdd(&cnts[cnt_idx], cnt);
-                base = __shfl_sync(0xFFFFFFFFu, base, 0);
-                if (qid == target_qid) {
-                    const uint32_t pos = base + (uint32_t)__popc(mask & ((1u << lane) - 1u));
-                    if (pos < cap) c_st_candjob(&q_ptr[pos], job);
-                }
-            }
-        };
-        push_q(1u, d_qs->lut_q, LUT_CAP, 0u);
-        if constexpr (S1_MODE == S1_IE2_K3 || S1_MODE == S1_SPLIT_K4 || S1_MODE == S1_CROSS_L || S1_MODE == S1_HYBRID_K3_K3 || S1_MODE == S1_IE3_M0_LUT3) {
-            push_q(2u, d_qs->eval0_q3, Q3_CAP, 1u);
-        }
-        if constexpr (S1_MODE == S1_SPLIT_K4 || S1_MODE == S1_FALLBACK_K4 || S1_MODE == S1_CROSS_L) {
-            push_q(3u, d_qs->eval0_q4, Q4_CAP, 2u);
-        }
-        if constexpr (S1_MODE == S1_CROSS_L || S1_MODE == S1_HYBRID_K2_K4) {
-            push_q(4u, d_qs->eval1_q3, Q1_3_CAP, 3u);
-            push_q(5u, d_qs->eval1_q4, Q1_4_CAP, 4u);
-        }
-    }
-}
-
-template <int K0_MAX, int K1_MAX, int S1_MODE, bool SLOT0_FIRST, bool SMALL_L2 = false>
-static __device__ __forceinline__ void c_stage1_step_nonce(
-    uint32_t nonce, bool valid, uint32_t lane, uint32_t s_base,
-    uint32_t *__restrict__ wq_w, uint8_t *__restrict__ wq_k0, uint32_t &w_cnt,
-    uint32_t N0, uint32_t N1,
-    const uint32_t *__restrict__ d_bits0, const uint32_t *__restrict__ d_bits1,
-    const uint16_t *__restrict__ d_aid0, const uint16_t *__restrict__ d_aid1,
-    const uint32_t *__restrict__ d_d5m0, uint32_t m3_max,
-    const uint32_t *__restrict__ d_single0, const uint32_t *__restrict__ d_single1,
-    uint32_t M0, uint32_t M1, uint32_t R1,
-    const uint32_t *__restrict__ d_pair0, const uint32_t *__restrict__ d_pair1, const uint32_t *__restrict__ d_triple1,
-    const CombS1Queues *__restrict__ d_qs,
-    uint32_t *__restrict__ d_hits, uint32_t max_hits, uint32_t k_one,
-    uint32_t &fused_eval)
-{
-    bool pass_first = false;
-    uint32_t k0_cnt = 0u;
-    uint32_t key[8];
-    if (valid) {
-        c_b3_header_key_s1(c_pre, nonce, key, k_one);
-        if constexpr (SLOT0_FIRST) {
-            const uint32_t cnt0 = c_chacha8_count_fma<0u>(key, N0, s_base, k_one);
-            pass_first = (cnt0 <= (uint32_t)K0_MAX);
-            if constexpr (S1_MODE == S1_CROSS_L) k0_cnt = cnt0;
-        } else {
-            const uint32_t cnt1 = c_chacha8_count_fma<1u>(key, N1, s_base, k_one);
-            pass_first = (cnt1 <= (uint32_t)K1_MAX);
-        }
-    }
-
-    const uint32_t pmask = __ballot_sync(0xFFFFFFFFu, pass_first);
-    if (pmask) {
-        const uint32_t rank = (uint32_t)__popc(pmask & ((1u << lane) - 1u));
-        if (pass_first) {
-            wq_w[w_cnt + rank] = nonce;
-            if constexpr (S1_MODE == S1_CROSS_L) wq_k0[w_cnt + rank] = (uint8_t)k0_cnt;
-        }
-        w_cnt += (uint32_t)__popc(pmask);
-        __syncwarp();
-        if (w_cnt >= 32u) {
-            c_stage1_drain_warp<K0_MAX, K1_MAX, S1_MODE, SLOT0_FIRST, SMALL_L2>(
-                32u, lane, wq_w, wq_k0, N0, N1, d_bits0, d_bits1, d_aid0, d_aid1, d_d5m0, m3_max,
-                d_single0, d_single1, M0, M1, R1, d_pair0, d_pair1, d_triple1, d_qs, d_hits, max_hits, k_one, fused_eval);
-            __syncwarp();
-            const uint32_t rem = w_cnt - 32u;
-            if (lane < rem) {
-                wq_w[lane] = wq_w[32u + lane];
-                if constexpr (S1_MODE == S1_CROSS_L) wq_k0[lane] = wq_k0[32u + lane];
-            }
-            __syncwarp();
-            w_cnt = rem;
-        }
-    }
-}
-
-template <int K0_MAX, int K1_MAX, int S1_MODE, bool SLOT0_FIRST, bool SMALL_L2 = false>
-__global__ void NEB_STAGE1_LB(S1_MODE == S1_FUSED_K11 || S1_MODE == S1_FUSED_LUT23) k_stage1_combined_filter(
-    uint32_t N0, uint32_t N1,
-    uint32_t start_nonce, uint32_t count,
-    const uint8_t  *__restrict__ d_bytes_first, // 1-byte active table for first-checked slot
-    const uint32_t *__restrict__ d_bits0,       // 1-bit L1-cached bitmap for Slot 0
-    const uint32_t *__restrict__ d_bits1,       // 1-bit L1-cached bitmap for Slot 1
-    const uint16_t *__restrict__ d_aid0,
-    const uint16_t *__restrict__ d_aid1,
-    const uint32_t *__restrict__ d_d5m0,
-    uint32_t m3_max,
-    const uint32_t *__restrict__ d_single0,
-    const uint32_t *__restrict__ d_single1,
-    uint32_t M0, uint32_t M1, uint32_t R1,
-    const uint32_t *__restrict__ d_pair0,
-    const uint32_t *__restrict__ d_pair1,
-    const uint32_t *__restrict__ d_triple1,
-    const CombS1Queues *__restrict__ d_qs,
-    uint32_t       *__restrict__ d_hits,
-    uint32_t max_hits,
-    uint32_t k_one,
-    const volatile uint32_t *d_abort)
-{
-    extern __shared__ uint8_t s_dyn[];
-    const uint32_t warp = threadIdx.x >> 5;
-    const uint32_t lane = threadIdx.x & 31u;
-
-    uint32_t *s_wq_nonce = reinterpret_cast<uint32_t*>(s_dyn);          // 8 * 64 * 4 = 2,048 B
-    uint32_t *wq_w = s_wq_nonce + warp * 64u;
-    uint8_t  *wq_k0 = (S1_MODE == S1_CROSS_L) ? (s_dyn + 2048u + warp * 64u) : nullptr;
-    uint8_t  *s_b_first = s_dyn + 2048u + ((S1_MODE == S1_CROSS_L) ? 512u : 0u);
-
-    const uint32_t N_first = SLOT0_FIRST ? N0 : N1;
-    for (uint32_t i = threadIdx.x; i < N_first; i += 256u) s_b_first[i] = d_bytes_first[i];
-    __syncthreads();
-
-    uint32_t s_base = (uint32_t)__cvta_generic_to_shared(s_b_first);
-    asm("" : "+r"(s_base));
-
-    uint32_t w_cnt = 0u;
-    uint32_t fused_eval = 0u;
-
-    const uint32_t grid_stride32 = gridDim.x * 256u;
-    const uint32_t tid_global = blockIdx.x * 256u + threadIdx.x;
-    const uint32_t full_iters = (uint32_t)((uint64_t)count / (uint64_t)grid_stride32);
-    uint32_t nonce = start_nonce + tid_global;
-    bool aborted = false;
-    for (uint32_t it = 0u; it < full_iters; ++it) {
-        if (it > 0u && ((it + (blockIdx.x << 3) + warp) & 255u) == 0u && d_abort) {
-            uint32_t ab = (lane == 0u) ? *d_abort : 0u;
-            if (__shfl_sync(0xFFFFFFFFu, ab, 0)) { aborted = true; break; }
-        }
-        c_stage1_step_nonce<K0_MAX, K1_MAX, S1_MODE, SLOT0_FIRST, SMALL_L2>(
-            nonce, true, lane, s_base, wq_w, wq_k0, w_cnt,
-            N0, N1, d_bits0, d_bits1, d_aid0, d_aid1, d_d5m0, m3_max,
-            d_single0, d_single1, M0, M1, R1, d_pair0, d_pair1, d_triple1, d_qs, d_hits, max_hits, k_one, fused_eval);
-        nonce += grid_stride32;
-    }
-    const uint64_t rem_start = (uint64_t)full_iters * (uint64_t)grid_stride32;
-    if (!aborted && rem_start < (uint64_t)count) {
-        const uint64_t tail_off = rem_start + (uint64_t)tid_global;
-        c_stage1_step_nonce<K0_MAX, K1_MAX, S1_MODE, SLOT0_FIRST, SMALL_L2>(
-            start_nonce + (uint32_t)tail_off, tail_off < (uint64_t)count, lane, s_base, wq_w, wq_k0, w_cnt,
-            N0, N1, d_bits0, d_bits1, d_aid0, d_aid1, d_d5m0, m3_max,
-            d_single0, d_single1, M0, M1, R1, d_pair0, d_pair1, d_triple1, d_qs, d_hits, max_hits, k_one, fused_eval);
-    }
-    if (w_cnt > 0u) {
-        c_stage1_drain_warp<K0_MAX, K1_MAX, S1_MODE, SLOT0_FIRST, SMALL_L2>(
-            w_cnt, lane, wq_w, wq_k0, N0, N1, d_bits0, d_bits1, d_aid0, d_aid1, d_d5m0, m3_max,
-            d_single0, d_single1, M0, M1, R1, d_pair0, d_pair1, d_triple1, d_qs, d_hits, max_hits, k_one, fused_eval);
-    }
-
-    if constexpr (S1_MODE == S1_FUSED_K11 || S1_MODE == S1_FUSED_LUT23) {
-        if (lane == 0u && fused_eval) atomicAdd(&d_qs->q_cnts[5], fused_eval);
-    }
-}
-
-// ============================================================================
-// STAGE 1 ULTRA (Phase 12): Lean Dedicated Single-Pass Fused LUT23
-// - Zero-offset s_b0[idx] SMEM active byte table (14.4 KB SMEM -> carve_l1 64 KB L1!)
-// - Zero live key/ChaCha state across __noinline__ drain (4 blk/SM, <=64r, 0 B spill)
-// - Hoists d_pair0 evict-first load BEFORE ChaCha8<1> + PURE IADD3 on sm_120
-// ============================================================================
 template <uint32_t CTR>
 __device__ __forceinline__ uint32_t c_chacha8_count_s1_zerooff(
     const uint32_t k[8], uint32_t N, const uint8_t *__restrict__ s_b0, uint32_t one)
@@ -2860,6 +2392,447 @@ __device__ __forceinline__ uint32_t c_chacha8_count_s1_zerooff(
     return (s0 + s1) + (s2 + s3);
 }
 
+// ============================================================================
+// STAGE 1 (P13A): 64-Reg 4 blk/SM + Zero-Offset SMEM + __noinline__ Warp Drain
+// ============================================================================
+#define NEB_STAGE1_LB(FUSED) __launch_bounds__(256, 4)
+
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800)
+#define NEB_S1_DRAIN_NOINLINE __noinline__
+#else
+#define NEB_S1_DRAIN_NOINLINE __forceinline__
+#endif
+
+enum CombS1Mode : int {
+    S1_FUSED_K11    = 0,
+    S1_LUT_K2_K2    = 1,
+    S1_IE2_K3       = 2,
+    S1_SPLIT_K4     = 3,
+    S1_FALLBACK_K4  = 4,
+    S1_CROSS_L      = 5,
+    S1_HYBRID_K2_K4 = 6,
+    S1_FUSED_LUT23  = 7,
+    S1_LUT_K2_K3    = 8,
+    S1_HYBRID_K3_K3 = 9,
+    S1_IE3_M0_LUT3  = 10,
+    S1_HYBRID_K4_K3 = 11
+};
+
+template <int K0_MAX, int K1_MAX, int S1_MODE, bool SLOT0_FIRST, bool SMALL_L2 = false>
+static __device__ __forceinline__ CandJob c_stage1_eval_cand(
+    uint32_t nonce,
+    uint32_t k0_hint,
+    uint32_t qidx,
+    uint32_t k_one)
+{
+    uint32_t key[8];
+    c_b3_header_key_fma(c_pre, nonce, key, k_one);
+
+    uint32_t r0 = 0u, r1 = 0u, r2 = 0u, r3 = 0u;
+    uint32_t k0 = 0u, k1 = 0u;
+    uint32_t b0 = 0u, b1 = 0u, b2 = 0u, b3 = 0u;
+    uint32_t c0 = 0u, c1 = 0u, c2 = 0u, c3 = 0u;
+    bool pass_both = false;
+    static constexpr bool USE_TRIPLE1 = (S1_MODE == S1_FUSED_LUT23 || S1_MODE == S1_LUT_K2_K3 || S1_MODE == S1_HYBRID_K3_K3 || S1_MODE == S1_IE3_M0_LUT3 || S1_MODE == S1_HYBRID_K4_K3);
+
+    if constexpr (S1_MODE == S1_CROSS_L) {
+        // Cross-L zero-waste drain: k0_hint (0..4) selects exact k1_allow (4 if k0<=2 else 2) BEFORE CC8<1>!
+        const uint32_t k1_allow = (k0_hint <= 2u) ? 4u : 2u;
+        k1 = c_chacha8_extract_selp<1u, 4>(key, c_s1.N1, c_s1.d_bits1, k_one, r0, r1, r2, r3);
+        if (k1 <= k1_allow) {
+            if (k1 >= 1u) c0 = (uint32_t)__ldg(&c_s1.d_aid1[r0]);
+            if (k1 >= 2u) c1 = (uint32_t)__ldg(&c_s1.d_aid1[r1]);
+            if (k1 >= 3u) c2 = (uint32_t)__ldg(&c_s1.d_aid1[r2]);
+            if (k1 >= 4u) c3 = (uint32_t)__ldg(&c_s1.d_aid1[r3]);
+            k0 = c_chacha8_extract_selp<0u, 4>(key, c_s1.N0, c_s1.d_bits0, k_one, r0, r1, r2, r3);
+            if (k0 <= 4u && ((k0 <= 2u && k1 <= 4u) || k1 <= 2u)) {
+                if (k0 >= 1u) b0 = (uint32_t)__ldg(&c_s1.d_aid0[r0]);
+                if (k0 >= 2u) b1 = (uint32_t)__ldg(&c_s1.d_aid0[r1]);
+                if (k0 >= 3u) b2 = (uint32_t)__ldg(&c_s1.d_aid0[r2]);
+                if (k0 >= 4u) b3 = (uint32_t)__ldg(&c_s1.d_aid0[r3]);
+                pass_both = true;
+            }
+        }
+    } else if constexpr (S1_MODE == S1_HYBRID_K2_K4) {
+        (void)k0_hint;
+        k1 = c_chacha8_extract_selp<1u, 4>(key, c_s1.N1, c_s1.d_bits1, k_one, r0, r1, r2, r3);
+        if (k1 <= 4u) {
+            if (k1 >= 1u) c0 = (uint32_t)__ldg(&c_s1.d_aid1[r0]);
+            if (k1 >= 2u) c1 = (uint32_t)__ldg(&c_s1.d_aid1[r1]);
+            if (k1 >= 3u) c2 = (uint32_t)__ldg(&c_s1.d_aid1[r2]);
+            if (k1 >= 4u) c3 = (uint32_t)__ldg(&c_s1.d_aid1[r3]);
+            k0 = c_chacha8_extract_selp<0u, 2>(key, c_s1.N0, c_s1.d_bits0, k_one, r0, r1, r2, r3);
+            if (k0 <= 2u) {
+                if (k0 >= 1u) b0 = (uint32_t)__ldg(&c_s1.d_aid0[r0]);
+                if (k0 >= 2u) b1 = (uint32_t)__ldg(&c_s1.d_aid0[r1]);
+                pass_both = true;
+            }
+        }
+    } else if constexpr (SLOT0_FIRST && (S1_MODE != S1_IE2_K3)) {
+        (void)k0_hint;
+        // Slot 0 already passed in outer loop -> check Slot 1 FIRST (including c0<c1<c2<R1 for USE_TRIPLE1)!
+        k1 = c_chacha8_extract_selp<1u, K1_MAX>(key, c_s1.N1, c_s1.d_bits1, k_one, r0, r1, r2, r3);
+        bool ok1 = (k1 <= (uint32_t)K1_MAX);
+        if (ok1) {
+            if (k1 >= 1u) c0 = (uint32_t)__ldg(&c_s1.d_aid1[r0]);
+            if (k1 >= 2u) c1 = (uint32_t)__ldg(&c_s1.d_aid1[r1]);
+            if constexpr (USE_TRIPLE1) {
+                if (k1 == 3u) {
+                    c2 = (uint32_t)__ldg(&c_s1.d_aid1[r2]);
+                    if (c0 > c1) { uint32_t t = c0; c0 = c1; c1 = t; }
+                    if (c1 > c2) { uint32_t t = c1; c1 = c2; c2 = t; }
+                    if (c0 > c1) { uint32_t t = c0; c0 = c1; c1 = t; }
+                    if (c2 >= c_s1.R1 || c0 == c1 || c1 == c2) ok1 = false;
+                }
+            }
+        }
+        if (ok1) {
+            k0 = c_chacha8_extract_selp<0u, K0_MAX>(key, c_s1.N0, c_s1.d_bits0, k_one, r0, r1, r2, r3);
+            bool ok0 = (k0 <= (uint32_t)K0_MAX);
+            if (ok0) {
+                if (k0 >= 1u) b0 = (uint32_t)__ldg(&c_s1.d_aid0[r0]);
+                if (k0 >= 2u) b1 = (uint32_t)__ldg(&c_s1.d_aid0[r1]);
+                if constexpr (K0_MAX >= 3) if (k0 >= 3u) b2 = (uint32_t)__ldg(&c_s1.d_aid0[r2]);
+                if constexpr (K0_MAX >= 4) if (k0 >= 4u) b3 = (uint32_t)__ldg(&c_s1.d_aid0[r3]);
+                if constexpr (S1_MODE == S1_IE3_M0_LUT3) {
+                    if (k0 == 3u) {
+                        if ((__ldg(&c_s1.d_d5m0[b0]) & __ldg(&c_s1.d_d5m0[b1]) & __ldg(&c_s1.d_d5m0[b2])) != 0u) ok0 = false;
+                    }
+                }
+                pass_both = ok0;
+            }
+        }
+    } else if constexpr (SLOT0_FIRST && (S1_MODE == S1_IE2_K3)) {
+        (void)k0_hint;
+        // IE2_K3: Filter k0==3 via d_d5m0 BEFORE running Slot 1 ChaCha8<1> extraction.
+        k0 = c_chacha8_extract_selp<0u, K0_MAX>(key, c_s1.N0, c_s1.d_bits0, k_one, r0, r1, r2, r3);
+        bool ok0 = (k0 <= (uint32_t)K0_MAX);
+        if (ok0) {
+            if (k0 >= 1u) b0 = (uint32_t)__ldg(&c_s1.d_aid0[r0]);
+            if (k0 >= 2u) b1 = (uint32_t)__ldg(&c_s1.d_aid0[r1]);
+            if (k0 >= 3u) b2 = (uint32_t)__ldg(&c_s1.d_aid0[r2]);
+            if (k0 == 3u) {
+                const uint32_t m_all3 = __ldg(&c_s1.d_d5m0[b0]) & __ldg(&c_s1.d_d5m0[b1]) & __ldg(&c_s1.d_d5m0[b2]);
+                if ((uint32_t)__popc(m_all3) > c_s1.m3_max) ok0 = false;
+            }
+        }
+        if (ok0) {
+            k1 = c_chacha8_extract_selp<1u, K1_MAX>(key, c_s1.N1, c_s1.d_bits1, k_one, r0, r1, r2, r3);
+            if (k1 <= (uint32_t)K1_MAX) {
+                if (k1 >= 1u) c0 = (uint32_t)__ldg(&c_s1.d_aid1[r0]);
+                if (k1 >= 2u) c1 = (uint32_t)__ldg(&c_s1.d_aid1[r1]);
+                pass_both = true;
+            }
+        }
+    } else {
+        (void)k0_hint;
+        k1 = c_chacha8_extract_selp<1u, K1_MAX>(key, c_s1.N1, c_s1.d_bits1, k_one, r0, r1, r2, r3);
+        bool ok1 = (k1 <= (uint32_t)K1_MAX);
+        if (ok1) {
+            if (k1 >= 1u) c0 = (uint32_t)__ldg(&c_s1.d_aid1[r0]);
+            if (k1 >= 2u) c1 = (uint32_t)__ldg(&c_s1.d_aid1[r1]);
+            if constexpr (USE_TRIPLE1) {
+                if (k1 == 3u) {
+                    c2 = (uint32_t)__ldg(&c_s1.d_aid1[r2]);
+                    if (c0 > c1) { uint32_t t = c0; c0 = c1; c1 = t; }
+                    if (c1 > c2) { uint32_t t = c1; c1 = c2; c2 = t; }
+                    if (c0 > c1) { uint32_t t = c0; c0 = c1; c1 = t; }
+                    if (c2 >= c_s1.R1 || c0 == c1 || c1 == c2) ok1 = false;
+                }
+            }
+        }
+        if (ok1) {
+            k0 = c_chacha8_extract_selp<0u, K0_MAX>(key, c_s1.N0, c_s1.d_bits0, k_one, r0, r1, r2, r3);
+            bool ok0 = (k0 <= (uint32_t)K0_MAX);
+            if (ok0) {
+                if (k0 >= 1u) b0 = (uint32_t)__ldg(&c_s1.d_aid0[r0]);
+                if (k0 >= 2u) b1 = (uint32_t)__ldg(&c_s1.d_aid0[r1]);
+                if constexpr (K0_MAX >= 3) if (k0 >= 3u) b2 = (uint32_t)__ldg(&c_s1.d_aid0[r2]);
+                if constexpr (K0_MAX >= 4) if (k0 >= 4u) b3 = (uint32_t)__ldg(&c_s1.d_aid0[r3]);
+                if constexpr (S1_MODE == S1_IE2_K3) {
+                    if (k0 == 3u) {
+                        const uint32_t m_all3 = __ldg(&c_s1.d_d5m0[b0]) & __ldg(&c_s1.d_d5m0[b1]) & __ldg(&c_s1.d_d5m0[b2]);
+                        if ((uint32_t)__popc(m_all3) > c_s1.m3_max) ok0 = false;
+                    }
+                }
+            }
+            pass_both = ok0;
+        }
+    }
+
+    if constexpr (S1_MODE == S1_FUSED_K11) {
+        if (pass_both) {
+            uint32_t dig0[8], dig1[8];
+            if (k0 == 0u) {
+                #pragma unroll
+                for (int j = 0; j < 8; ++j) dig0[j] = c_D0[j];
+            } else {
+                #pragma unroll
+                for (int j = 0; j < 8; ++j) dig0[j] = __ldg(&c_s1.d_single0[(size_t)b0 * 8u + j]);
+            }
+            if (k1 == 0u) {
+                #pragma unroll
+                for (int j = 0; j < 8; ++j) dig1[j] = c_D0[j];
+            } else {
+                #pragma unroll
+                for (int j = 0; j < 8; ++j) dig1[j] = __ldg(&c_s1.d_single1[(size_t)c0 * 8u + j]);
+            }
+            if (c_b3_combined_le_fast(dig0, dig1, key, k_one)) {
+                c_record_hit(nonce, c_s1.d_hits[qidx], c_s1.max_hits);
+            }
+        }
+        return CandJob{nonce, 0u, 0u, pass_both ? 0u : 0xFFFFFFFFu};
+    } else if constexpr (S1_MODE == S1_FUSED_LUT23) {
+        if (pass_both) {
+            uint32_t dig0[8], dig1[8];
+            if (k0 == 0u) {
+                #pragma unroll
+                for (int j = 0; j < 8; ++j) dig0[j] = c_D0[j];
+            } else if (k0 == 1u) {
+                const uint4 *sp = reinterpret_cast<const uint4*>(&c_s1.d_single0[(size_t)b0 * 8u]);
+                const uint4 v0 = __ldg(&sp[0]), v1 = __ldg(&sp[1]);
+                dig0[0]=v0.x; dig0[1]=v0.y; dig0[2]=v0.z; dig0[3]=v0.w;
+                dig0[4]=v1.x; dig0[5]=v1.y; dig0[6]=v1.z; dig0[7]=v1.w;
+            } else {
+                if (b0 > b1) { uint32_t t = b0; b0 = b1; b1 = t; }
+                c_ld_pair0_32B_p5(&c_s1.d_pair0[neb_pair_idx(b0, b1, c_s1.M0) * 8ull], dig0);
+            }
+            if (k1 == 0u) {
+                #pragma unroll
+                for (int j = 0; j < 8; ++j) dig1[j] = c_D0[j];
+            } else if (k1 == 1u) {
+                const uint4 *sp = reinterpret_cast<const uint4*>(&c_s1.d_single1[(size_t)c0 * 8u]);
+                const uint4 v0 = __ldg(&sp[0]), v1 = __ldg(&sp[1]);
+                dig1[0]=v0.x; dig1[1]=v0.y; dig1[2]=v0.z; dig1[3]=v0.w;
+                dig1[4]=v1.x; dig1[5]=v1.y; dig1[6]=v1.z; dig1[7]=v1.w;
+            } else if (k1 == 2u) {
+                if (c0 > c1) { uint32_t t = c0; c0 = c1; c1 = t; }
+                const uint4 *pp = reinterpret_cast<const uint4*>(&c_s1.d_pair1[neb_pair_idx(c0, c1, c_s1.M1) * 8ull]);
+                const uint4 v0 = c_ld_pair1_v4<SMALL_L2>(&pp[0]), v1 = c_ld_pair1_v4<SMALL_L2>(&pp[1]);
+                dig1[0]=v0.x; dig1[1]=v0.y; dig1[2]=v0.z; dig1[3]=v0.w;
+                dig1[4]=v1.x; dig1[5]=v1.y; dig1[6]=v1.z; dig1[7]=v1.w;
+            } else {
+                c_ld_pair0_32B_p5(&c_s1.d_triple1[neb_triple_idx(c0, c1, c2) * 8ull], dig1);
+            }
+            if (c_b3_combined_le_fast(dig0, dig1, key, k_one)) {
+                c_record_hit(nonce, c_s1.d_hits[qidx], c_s1.max_hits);
+            }
+        }
+        return CandJob{nonce, 0u, 0u, pass_both ? 0u : 0xFFFFFFFFu};
+    } else {
+        (void)qidx;
+        if (!pass_both) return CandJob{nonce, 0u, 0u, 0xFFFFFFFFu};
+
+        if constexpr (S1_MODE == S1_CROSS_L || S1_MODE == S1_HYBRID_K2_K4) {
+            if (k0 <= 2u && k1 >= 3u) {
+                // SWAP_SLOTS packing: a0_01/a0_23 = Slot 1 eval indices (c0..c3), a1_k = Slot 0 LUT (b0,b1,k1,k0) + bit31 swap flag
+                return CandJob{
+                    nonce,
+                    c0 | (c1 << 16),
+                    c2 | (c3 << 16),
+                    (b0 & 0x1FFFu) | ((b1 & 0x1FFFu) << 13) | (k1 << 26) | (k0 << 29) | 0x80000000u
+                };
+            }
+        }
+        if constexpr (S1_MODE == S1_HYBRID_K4_K3) {
+            if (k0 == 4u) {
+                return CandJob{
+                    nonce,
+                    (b0 & 0x1FFFu) | ((b1 & 0x1FFFu) << 13) | ((b3 & 0x3Fu) << 26),
+                    (b2 & 0x1FFFu) | ((c2 & 0x1FFFu) << 13) | (((b3 >> 6) & 0x3Fu) << 26),
+                    (c0 & 0x1FFFu) | ((c1 & 0x1FFFu) << 13) | (4u << 26) | ((k1 & 3u) << 29) | (((b3 >> 12) & 1u) << 31)
+                };
+            }
+        }
+        return CandJob{
+            nonce,
+            b0 | (b1 << 16),
+            USE_TRIPLE1 ? ((b2 & 0xFFFFu) | ((c2 & 0x1FFFu) << 16)) : (b2 | (b3 << 16)),
+            (c0 & 0x1FFFu) | ((c1 & 0x1FFFu) << 13) | (k0 << 26) | (k1 << 29)
+        };
+    }
+}
+
+template <int K0_MAX, int K1_MAX, int S1_MODE, bool SLOT0_FIRST, bool SMALL_L2 = false>
+static __device__ __noinline__ uint32_t c_stage1_drain_warp(
+    uint32_t n_valid, uint32_t qidx, uint32_t k_one)
+{
+    if (n_valid == 0u) return 0u;
+    extern __shared__ uint8_t s_dyn[];
+    const uint32_t warp    = threadIdx.x >> 5;
+    const uint32_t lane    = threadIdx.x & 31u;
+    const uint32_t N_first = SLOT0_FIRST ? c_s1.N0 : c_s1.N1;
+    const uint32_t n_al    = (N_first + 15u) & ~15u;
+    const uint32_t *__restrict__ wq_w  = reinterpret_cast<const uint32_t*>(s_dyn + n_al) + warp * 64u;
+    const uint8_t  *__restrict__ wq_k0 = (S1_MODE == S1_CROSS_L) ? (s_dyn + n_al + 2048u + warp * 64u) : nullptr;
+
+    CandJob job{0u, 0u, 0u, 0xFFFFFFFFu};
+    if (lane < n_valid) {
+        const uint32_t nonce = wq_w[lane];
+        const uint32_t k0_hint = (S1_MODE == S1_CROSS_L) ? (uint32_t)wq_k0[lane] : 0u;
+        job = c_stage1_eval_cand<K0_MAX, K1_MAX, S1_MODE, SLOT0_FIRST, SMALL_L2>(
+            nonce, k0_hint, qidx, k_one);
+    }
+
+    if constexpr (S1_MODE == S1_FUSED_K11 || S1_MODE == S1_FUSED_LUT23) {
+        const uint32_t pmask = __ballot_sync(0xFFFFFFFFu, job.a1_k != 0xFFFFFFFFu);
+        return pmask ? (uint32_t)__popc(pmask) : 0u;
+    } else {
+        uint32_t qid = 0u;
+        if (job.a1_k != 0xFFFFFFFFu) {
+            const uint32_t k_ev = (job.a1_k >> 26) & 7u;
+            if constexpr (S1_MODE == S1_CROSS_L || S1_MODE == S1_HYBRID_K2_K4) {
+                if (job.a1_k & 0x80000000u) {
+                    qid = (k_ev == 3u) ? 4u : 5u;
+                    job.a1_k &= 0x7FFFFFFFu;
+                }
+            }
+            if (qid == 0u) {
+                const uint32_t lut_thresh = (S1_MODE == S1_FALLBACK_K4) ? 1u : 2u;
+                if (k_ev <= lut_thresh) qid = 1u;
+                else if constexpr (S1_MODE == S1_FALLBACK_K4) qid = 3u;
+                else qid = (k_ev == 3u) ? 2u : 3u;
+            }
+        }
+        const CombS1Queues *__restrict__ d_qs = c_s1.d_qs[qidx];
+        uint32_t *__restrict__ cnts = d_qs->q_cnts;
+        auto push_q = [&](uint32_t target_qid, CandJob *q_ptr, uint32_t cap, uint32_t cnt_idx) {
+            const uint32_t mask = __ballot_sync(0xFFFFFFFFu, qid == target_qid);
+            if (mask) {
+                const uint32_t cnt = (uint32_t)__popc(mask);
+                uint32_t base = 0u;
+                if (lane == 0u) base = atomicAdd(&cnts[cnt_idx], cnt);
+                base = __shfl_sync(0xFFFFFFFFu, base, 0);
+                if (qid == target_qid) {
+                    const uint32_t pos = base + (uint32_t)__popc(mask & ((1u << lane) - 1u));
+                    if (pos < cap) c_st_candjob(&q_ptr[pos], job);
+                }
+            }
+        };
+        push_q(1u, d_qs->lut_q, LUT_CAP, 0u);
+        if constexpr (S1_MODE == S1_IE2_K3 || S1_MODE == S1_SPLIT_K4 || S1_MODE == S1_CROSS_L || S1_MODE == S1_HYBRID_K3_K3 || S1_MODE == S1_IE3_M0_LUT3 || S1_MODE == S1_HYBRID_K4_K3) {
+            push_q(2u, d_qs->eval0_q3, Q3_CAP, 1u);
+        }
+        if constexpr (S1_MODE == S1_SPLIT_K4 || S1_MODE == S1_FALLBACK_K4 || S1_MODE == S1_CROSS_L || S1_MODE == S1_HYBRID_K4_K3) {
+            push_q(3u, d_qs->eval0_q4, Q4_CAP, 2u);
+        }
+        if constexpr (S1_MODE == S1_CROSS_L || S1_MODE == S1_HYBRID_K2_K4) {
+            push_q(4u, d_qs->eval1_q3, Q1_3_CAP, 3u);
+            push_q(5u, d_qs->eval1_q4, Q1_4_CAP, 4u);
+        }
+        return 0u;
+    }
+}
+
+template <int K0_MAX, int K1_MAX, int S1_MODE, bool SLOT0_FIRST, bool SMALL_L2 = false>
+static __device__ __forceinline__ void c_stage1_step_nonce(
+    uint32_t nonce, bool valid, uint32_t lane, uint32_t qidx,
+    const uint8_t *__restrict__ s_b_first,
+    uint32_t *__restrict__ wq_w, uint8_t *__restrict__ wq_k0, uint32_t &w_cnt,
+    uint32_t N_first, uint32_t k_one, uint32_t &fused_eval)
+{
+    bool pass_first = false;
+    uint32_t k0_cnt = 0u;
+    uint32_t key[8];
+    if (valid) {
+        c_b3_header_key_s1(c_pre, nonce, key, k_one);
+        if constexpr (SLOT0_FIRST) {
+            const uint32_t cnt0 = c_chacha8_count_s1_zerooff<0u>(key, N_first, s_b_first, k_one);
+            pass_first = (cnt0 <= (uint32_t)K0_MAX);
+            if constexpr (S1_MODE == S1_CROSS_L) k0_cnt = cnt0;
+        } else {
+            const uint32_t cnt1 = c_chacha8_count_s1_zerooff<1u>(key, N_first, s_b_first, k_one);
+            pass_first = (cnt1 <= (uint32_t)K1_MAX);
+        }
+    }
+
+    const uint32_t pmask = __ballot_sync(0xFFFFFFFFu, pass_first);
+    if (pmask) {
+        const uint32_t rank = (uint32_t)__popc(pmask & ((1u << lane) - 1u));
+        if (pass_first) {
+            wq_w[w_cnt + rank] = nonce;
+            if constexpr (S1_MODE == S1_CROSS_L) wq_k0[w_cnt + rank] = (uint8_t)k0_cnt;
+        }
+        w_cnt += (uint32_t)__popc(pmask);
+        __syncwarp();
+        if (w_cnt >= 32u) {
+            const uint32_t ev = c_stage1_drain_warp<K0_MAX, K1_MAX, S1_MODE, SLOT0_FIRST, SMALL_L2>(
+                32u, qidx, k_one);
+            if constexpr (S1_MODE == S1_FUSED_K11 || S1_MODE == S1_FUSED_LUT23) fused_eval += ev;
+            __syncwarp();
+            const uint32_t rem = w_cnt - 32u;
+            if (lane < rem) {
+                wq_w[lane] = wq_w[32u + lane];
+                if constexpr (S1_MODE == S1_CROSS_L) wq_k0[lane] = wq_k0[32u + lane];
+            }
+            __syncwarp();
+            w_cnt = rem;
+        }
+    }
+}
+
+template <int K0_MAX, int K1_MAX, int S1_MODE, bool SLOT0_FIRST, bool SMALL_L2 = false>
+__global__ void NEB_STAGE1_LB(S1_MODE == S1_FUSED_K11 || S1_MODE == S1_FUSED_LUT23) k_stage1_combined_filter(
+    uint32_t start_nonce, uint32_t count,
+    uint32_t qidx,
+    const uint8_t  *__restrict__ d_bytes_first, // 1-byte active table for first-checked slot
+    uint32_t k_one,
+    const volatile uint32_t *d_abort)
+{
+    extern __shared__ uint8_t s_dyn[];
+    const uint32_t warp = threadIdx.x >> 5;
+    const uint32_t lane = threadIdx.x & 31u;
+
+    const uint32_t N_first = SLOT0_FIRST ? c_s1.N0 : c_s1.N1;
+    const uint32_t n_al    = (N_first + 15u) & ~15u;
+    for (uint32_t i = threadIdx.x; i < N_first; i += 256u) s_dyn[i] = d_bytes_first[i];
+    __syncthreads();
+
+    uint32_t *s_wq_nonce = reinterpret_cast<uint32_t*>(s_dyn + n_al); // 8 * 64 * 4 = 2,048 B
+    uint32_t *wq_w = s_wq_nonce + warp * 64u;
+    uint8_t  *wq_k0 = (S1_MODE == S1_CROSS_L) ? (s_dyn + n_al + 2048u + warp * 64u) : nullptr;
+
+    uint32_t w_cnt = 0u;
+    uint32_t fused_eval = 0u;
+
+    const uint32_t grid_stride32 = gridDim.x * 256u;
+    const uint32_t tid_global = blockIdx.x * 256u + threadIdx.x;
+    const uint32_t full_iters = count / grid_stride32;
+    const uint32_t rem_count  = count - full_iters * grid_stride32;
+    uint32_t nonce = start_nonce + tid_global;
+    bool aborted = false;
+    for (uint32_t it = 0u; it < full_iters; ++it) {
+        if (it > 0u && ((it + (blockIdx.x << 3) + warp) & 255u) == 0u && d_abort) {
+            uint32_t ab = (lane == 0u) ? *d_abort : 0u;
+            if (__shfl_sync(0xFFFFFFFFu, ab, 0)) { aborted = true; break; }
+        }
+        c_stage1_step_nonce<K0_MAX, K1_MAX, S1_MODE, SLOT0_FIRST, SMALL_L2>(
+            nonce, true, lane, qidx, s_dyn, wq_w, wq_k0, w_cnt,
+            N_first, k_one, fused_eval);
+        nonce += grid_stride32;
+    }
+    if (!aborted && rem_count > 0u) {
+        c_stage1_step_nonce<K0_MAX, K1_MAX, S1_MODE, SLOT0_FIRST, SMALL_L2>(
+            nonce, tid_global < rem_count, lane, qidx, s_dyn, wq_w, wq_k0, w_cnt,
+            N_first, k_one, fused_eval);
+    }
+    if (w_cnt > 0u) {
+        const uint32_t ev = c_stage1_drain_warp<K0_MAX, K1_MAX, S1_MODE, SLOT0_FIRST, SMALL_L2>(
+            w_cnt, qidx, k_one);
+        if constexpr (S1_MODE == S1_FUSED_K11 || S1_MODE == S1_FUSED_LUT23) fused_eval += ev;
+    }
+
+    if constexpr (S1_MODE == S1_FUSED_K11 || S1_MODE == S1_FUSED_LUT23) {
+        if (lane == 0u && fused_eval) atomicAdd(&c_s1.d_qs[qidx]->q_cnts[5], fused_eval);
+    }
+}
+
+// ============================================================================
+// STAGE 1 ULTRA (Phase 12): Lean Dedicated Single-Pass Fused LUT23
+// - Zero-offset s_b0[idx] SMEM active byte table (14.4 KB SMEM -> carve_l1 64 KB L1!)
+// - Zero live key/ChaCha state across __noinline__ drain (4 blk/SM, <=64r, 0 B spill)
+// - Hoists d_pair0 evict-first load BEFORE ChaCha8<1> + PURE IADD3 on sm_120
+// ============================================================================
 template <bool SMALL_L2 = false>
 static __device__ __noinline__ bool c_lut23_eval_slot(
     bool active,
@@ -3346,8 +3319,12 @@ __global__ void __launch_bounds__(256, 4) k_stage2_hybrid_p6_sm120(
                 a01 = __shfl_sync(0xFFFFFFFFu, reg_a01, (int)b);
                 a23 = __shfl_sync(0xFFFFFFFFu, reg_a23, (int)b);
             }
-            const uint32_t a0 = a01 & 0xFFFFu, a1 = a01 >> 16;
-            const uint32_t a2 = a23 & 0xFFFFu, a3 = a23 >> 16;
+            const uint32_t a0 = (K_SPEC == 4 && ALLOW_TRIPLE_LUT) ? (a01 & 0x1FFFu) : (a01 & 0xFFFFu);
+            const uint32_t a1 = (K_SPEC == 4 && ALLOW_TRIPLE_LUT) ? ((a01 >> 13) & 0x1FFFu) : (a01 >> 16);
+            const uint32_t a2 = (K_SPEC == 4 && ALLOW_TRIPLE_LUT) ? (a23 & 0x1FFFu) : (a23 & 0xFFFFu);
+            const uint32_t a3 = (K_SPEC == 4 && ALLOW_TRIPLE_LUT)
+                ? ((a01 >> 26) | (((a23 >> 26) & 0x3Fu) << 6) | ((s_a1k[warp][b] >> 31) << 12))
+                : (a23 >> 16);
 
             // Burst 1 (Phase 9): 4x LDG.128 d_meta4[a0..a3] with per-wave CL6 meta in .w!
             const uint4 mt0 = __ldg(&d_meta4_ev[a0]);
@@ -3672,7 +3649,7 @@ __global__ void __launch_bounds__(256, 4) k_stage2_hybrid_p6_sm120(
             for (uint32_t w = 0u; w < 8u; ++w) d_ev[w] = s_d0[warp][w][lane ^ w];
             const uint32_t nonce = s_nonce[warp][lane];
             const uint32_t a1_k  = s_a1k[warp][lane];
-            const uint32_t k_lu  = (a1_k >> 29) & 7u;
+            const uint32_t k_lu  = (K_SPEC == 4 && ALLOW_TRIPLE_LUT) ? ((a1_k >> 29) & 3u) : ((a1_k >> 29) & 7u);
             if (k_lu == 0u) {
                 #pragma unroll
                 for (int j = 0; j < 8; ++j) d_lu[j] = c_D0[j];
@@ -3698,7 +3675,9 @@ __global__ void __launch_bounds__(256, 4) k_stage2_hybrid_p6_sm120(
                         }
                     }
                 } else {
-                    uint32_t x = a1_k & 0x1FFFu, y = (a1_k >> 13) & 0x1FFFu, z = (reg_a23 >> 16) & 0x1FFFu;
+                    uint32_t x = a1_k & 0x1FFFu, y = (a1_k >> 13) & 0x1FFFu;
+                    uint32_t raw_a23 = SMALL_L2 ? __ldg(&d_eval_q[base + lane].a0_23) : reg_a23;
+                    uint32_t z = ((K_SPEC == 4) ? (raw_a23 >> 13) : (raw_a23 >> 16)) & 0x1FFFu;
                     if (x > y) { uint32_t t = x; x = y; y = t; }
                     if (y > z) { uint32_t t = y; y = z; z = t; }
                     if (x > y) { uint32_t t = x; x = y; y = t; }
@@ -4212,10 +4191,12 @@ __global__ void __launch_bounds__(256, 4) k_stage2_hybrid_p6_sm75(
                 s_nonce[warp][b] = job.nonce;
                 s_a1k[warp][b]   = job.a1_k;
             }
-            const uint32_t a0 = job.a0_01 & 0xFFFFu;
-            const uint32_t a1 = job.a0_01 >> 16;
-            const uint32_t a2 = job.a0_23 & 0xFFFFu;
-            const uint32_t a3 = job.a0_23 >> 16;
+            const uint32_t a0 = (K_SPEC == 4 && ALLOW_TRIPLE_LUT) ? (job.a0_01 & 0x1FFFu) : (job.a0_01 & 0xFFFFu);
+            const uint32_t a1 = (K_SPEC == 4 && ALLOW_TRIPLE_LUT) ? ((job.a0_01 >> 13) & 0x1FFFu) : (job.a0_01 >> 16);
+            const uint32_t a2 = (K_SPEC == 4 && ALLOW_TRIPLE_LUT) ? (job.a0_23 & 0x1FFFu) : (job.a0_23 & 0xFFFFu);
+            const uint32_t a3 = (K_SPEC == 4 && ALLOW_TRIPLE_LUT)
+                ? ((job.a0_01 >> 26) | (((job.a0_23 >> 26) & 0x3Fu) << 6) | ((job.a1_k >> 31) << 12))
+                : (job.a0_23 >> 16);
 
             // Burst 1 (Phase 8 Turing): d_meta4[a0..a3] BEFORE CL6 + compact s_sidx + overlap d_l5d!
             const uint4 mt0 = __ldg(&d_meta4_ev[a0]);
@@ -4385,7 +4366,7 @@ __global__ void __launch_bounds__(256, 4) k_stage2_hybrid_p6_sm75(
             for (uint32_t w = 0u; w < 8u; ++w) d_ev[w] = s_d0[warp][w][lane ^ w];
             const uint32_t nonce = s_nonce[warp][lane];
             const uint32_t a1_k  = s_a1k[warp][lane];
-            const uint32_t k_lu  = (a1_k >> 29) & 7u;
+            const uint32_t k_lu  = (K_SPEC == 4 && ALLOW_TRIPLE_LUT) ? ((a1_k >> 29) & 3u) : ((a1_k >> 29) & 7u);
             if (k_lu == 0u) {
                 #pragma unroll
                 for (int j = 0; j < 8; ++j) d_lu[j] = c_D0[j];
@@ -4412,7 +4393,8 @@ __global__ void __launch_bounds__(256, 4) k_stage2_hybrid_p6_sm75(
                     }
                 } else {
                     uint32_t x = a1_k & 0x1FFFu, y = (a1_k >> 13) & 0x1FFFu;
-                    uint32_t z = (__ldg(&d_eval_q[base + lane].a0_23) >> 16) & 0x1FFFu;
+                    uint32_t raw_a23 = __ldg(&d_eval_q[base + lane].a0_23);
+                    uint32_t z = ((K_SPEC == 4) ? (raw_a23 >> 13) : (raw_a23 >> 16)) & 0x1FFFu;
                     if (x > y) { uint32_t t = x; x = y; y = t; }
                     if (y > z) { uint32_t t = y; y = z; z = t; }
                     if (x > y) { uint32_t t = x; x = y; y = t; }
@@ -5206,6 +5188,7 @@ const char *comb_strategy_name(CombinedStrategy s) {
         case COMB_LUT_K2_K3:    return "lut23";
         case COMB_HYBRID_K3_K3: return "hybrid33";
         case COMB_IE3_M0_LUT3:  return "ie3_lut3";
+        case COMB_HYBRID_K4_K3: return "hybrid43";
         default:                return "unknown";
     }
 }
@@ -5226,6 +5209,7 @@ CombinedStrategy comb_parse_strategy(const char *s) {
     if (m == "lut23" || m == "k2k3") return COMB_LUT_K2_K3;
     if (m == "hybrid33" || m == "k3k3") return COMB_HYBRID_K3_K3;
     if (m == "ie3_lut3" || m == "ie3" || m == "m0_lut3") return COMB_IE3_M0_LUT3;
+    if (m == "hybrid43" || m == "h43" || m == "k4k3") return COMB_HYBRID_K4_K3;
     return COMB_AUTO;
 }
 
@@ -5425,11 +5409,13 @@ static CombinedEngine *comb_init_common(
             set_carve_val((const void*)k_stage2_hybrid_p6_sm120<4, true, false, false>, carve_l1);
             set_carve_val((const void*)k_stage2_hybrid_p6_sm120<3, true, false, false>, carve_l1);
             set_carve_val((const void*)k_stage2_hybrid_p6_sm120<3, true, false, false, true>, carve_l1);
+            set_carve_val((const void*)k_stage2_hybrid_p6_sm120<4, true, false, false, true>, carve_l1);
             set_carve_val((const void*)k_stage2_hybrid_p6_sm120<4, true, true,  false>, carve_l1);
             set_carve_val((const void*)k_stage2_hybrid_p6_sm120<3, true, true,  false>, carve_l1);
             set_carve_val((const void*)k_stage2_hybrid_p6_sm120<4, true, false, true>,  carve_l1);
             set_carve_val((const void*)k_stage2_hybrid_p6_sm120<3, true, false, true>,  carve_l1);
             set_carve_val((const void*)k_stage2_hybrid_p6_sm120<3, true, false, true, true>, carve_l1);
+            set_carve_val((const void*)k_stage2_hybrid_p6_sm120<4, true, false, true, true>, carve_l1);
             set_carve_val((const void*)k_stage2_hybrid_p6_sm120<4, true, true,  true>,  carve_l1);
             set_carve_val((const void*)k_stage2_hybrid_p6_sm120<3, true, true,  true>,  carve_l1);
             set_carve_val((const void*)k_stage2_pair_single_k3_sm120<true, false>,      carve_l1);
@@ -5465,6 +5451,8 @@ static CombinedEngine *comb_init_common(
         set_carve_val((const void*)k_stage1_combined_filter<2, 3, S1_FUSED_LUT23,  true, true>,  carve_l1);
         set_carve_val((const void*)k_stage1_combined_filter<2, 3, S1_LUT_K2_K3,    true>,  carve_l1);
         set_carve_val((const void*)k_stage1_combined_filter<3, 3, S1_HYBRID_K3_K3, true>,  carve_l1);
+        set_carve_val((const void*)k_stage1_combined_filter<4, 3, S1_HYBRID_K4_K3, true>,  carve_l1);
+        set_carve_val((const void*)k_stage1_combined_filter<4, 3, S1_HYBRID_K4_K3, false>, carve_l1);
         set_carve_val((const void*)k_stage1_combined_filter<3, 3, S1_IE3_M0_LUT3,  true>,  carve_l1);
         set_carve_val((const void*)k_stage1_lut23_fused<false>, carve_l1);
         set_carve_val((const void*)k_stage1_lut23_fused<true>,  carve_l1);
@@ -6052,6 +6040,11 @@ CombinedStrategy comb_resolve_strategy(CombinedEngine *e, CombinedStrategy reque
         const double p_tot33 = pk0_3 * cov1_t3;
         const double eff_h33 = p_tot33 / ((1.0 / (s1_base * 0.99)) + (p22 / lut2_mhs) + (p_lut3 / lut3_mhs) + (p_q3_t3 / (r_q3 * 0.97)));
         if (eff_h33 > best_eff) { best_eff = eff_h33; best = COMB_HYBRID_K3_K3; }
+
+        const double p_q4_t3 = std::max(0.0, (pk0_4 - pk0_3) * cov1_t3);
+        const double p_tot43 = pk0_4 * cov1_t3;
+        const double eff_h43 = p_tot43 / ((1.0 / (s1_base * 0.98)) + (p22 / lut2_mhs) + (p_lut3 / lut3_mhs) + (p_q3_t3 / (r_q3 * 0.97)) + (p_q4_t3 / (r_q4 * 0.97)));
+        if (eff_h43 > best_eff) { best_eff = eff_h43; best = COMB_HYBRID_K4_K3; }
     }
 
     return best;
@@ -6269,7 +6262,7 @@ uint64_t comb_mine_batch(
     };
 
     uint32_t r1_triple = 0u;
-    if (st == COMB_LUT_K2_K3 || st == COMB_HYBRID_K3_K3 || st == COMB_IE3_M0_LUT3) {
+    if (st == COMB_LUT_K2_K3 || st == COMB_HYBRID_K3_K3 || st == COMB_IE3_M0_LUT3 || st == COMB_HYBRID_K4_K3) {
         if (!ensure_pair(s0, 0) || !ensure_pair(s1, 1)) {
             st = ensure_pair(s1, 1) ? COMB_HYBRID_K4_K2 : COMB_HYBRID_K4_K1;
         } else {
@@ -6335,18 +6328,23 @@ uint64_t comb_mine_batch(
             occ = 4;
         }
         uint32_t blocks = (uint32_t)e->sm_count * (uint32_t)occ;
+        CombS1Params h_s1{
+            s0.d_act_bits, s1.d_act_bits,
+            s0.d_aid, s1.d_aid,
+            s0.d_d5m,
+            s0.d_single, s1.d_single,
+            nullptr, nullptr, nullptr,
+            {e->qslot[0].d_s1_qs, e->qslot[1].d_s1_qs},
+            {e->d_hits, e->d_hits},
+            s0.N, s1.N, 0u, 0u, 0u, 32u, MAX_HITS_COMB
+        };
+        CK(cudaMemcpyToSymbolAsync(c_s1, &h_s1, sizeof(CombS1Params), 0, cudaMemcpyHostToDevice, e->stream));
         if (s0_first) {
             k_stage1_combined_filter<1, 1, S1_FUSED_K11, true><<<blocks, 256, s1_smem, e->stream>>>(
-                s0.N, s1.N, start_nonce, count,
-                d_bytes_first, s0.d_act_bits, s1.d_act_bits, s0.d_aid, s1.d_aid, s0.d_d5m, 32u,
-                s0.d_single, s1.d_single, 0u, 0u, 0u, nullptr, nullptr, nullptr,
-                e->qslot[0].d_s1_qs, e->d_hits, MAX_HITS_COMB, k_one, e->d_abort);
+                start_nonce, count, 0u, d_bytes_first, k_one, e->d_abort);
         } else {
             k_stage1_combined_filter<1, 1, S1_FUSED_K11, false><<<blocks, 256, s1_smem, e->stream>>>(
-                s0.N, s1.N, start_nonce, count,
-                d_bytes_first, s0.d_act_bits, s1.d_act_bits, s0.d_aid, s1.d_aid, s0.d_d5m, 32u,
-                s0.d_single, s1.d_single, 0u, 0u, 0u, nullptr, nullptr, nullptr,
-                e->qslot[0].d_s1_qs, e->d_hits, MAX_HITS_COMB, k_one, e->d_abort);
+                start_nonce, count, 0u, d_bytes_first, k_one, e->d_abort);
         }
         CK(cudaGetLastError());
         CK(cudaMemcpyAsync(e->qslot[0].h_cnt_pinned, &e->qslot[0].d_q_cnts[5], sizeof(uint32_t), cudaMemcpyDeviceToHost, e->stream));
@@ -6409,16 +6407,17 @@ uint64_t comb_mine_batch(
         }
     }
 
-    // Two-stage sparse pipeline (LUT_K2_K2, LUT_K2_K3 fallback, HYBRID_K3_K3, IE3_M0_LUT3, HYBRID_K3_K2, HYBRID_K4_K1, HYBRID_K4_K2, CROSS_L, HYBRID_K2_K4)
-    const bool use_p0 = (st == COMB_LUT_K2_K2 || st == COMB_LUT_K2_K3 || st == COMB_HYBRID_K3_K3 ||
+    // Two-stage sparse pipeline (LUT_K2_K2, LUT_K2_K3 fallback, HYBRID_K3_K3, HYBRID_K4_K3, IE3_M0_LUT3, HYBRID_K3_K2, HYBRID_K4_K1, HYBRID_K4_K2, CROSS_L, HYBRID_K2_K4)
+    const bool use_p0 = (st == COMB_LUT_K2_K2 || st == COMB_LUT_K2_K3 || st == COMB_HYBRID_K3_K3 || st == COMB_HYBRID_K4_K3 ||
                          st == COMB_IE3_M0_LUT3 || st == COMB_HYBRID_K3_K2 || st == COMB_CROSS_L  || st == COMB_HYBRID_K2_K4 ||
                          ((st == COMB_HYBRID_K4_K2 || st == COMB_HYBRID_K4_K1) && s0.has_pair));
     const bool use_p1 = (st != COMB_HYBRID_K4_K1);
-    const bool use_t1 = (st == COMB_LUT_K2_K3 || st == COMB_HYBRID_K3_K3 || st == COMB_IE3_M0_LUT3);
+    const bool use_t1 = (st == COMB_LUT_K2_K3 || st == COMB_HYBRID_K3_K3 || st == COMB_IE3_M0_LUT3 || st == COMB_HYBRID_K4_K3);
     const CombS1Mode s1_mode =
         (st == COMB_LUT_K2_K2)    ? S1_LUT_K2_K2 :
         (st == COMB_LUT_K2_K3)    ? S1_LUT_K2_K3 :
         (st == COMB_HYBRID_K3_K3) ? S1_HYBRID_K3_K3 :
+        (st == COMB_HYBRID_K4_K3) ? S1_HYBRID_K4_K3 :
         (st == COMB_IE3_M0_LUT3)  ? S1_IE3_M0_LUT3 :
         (st == COMB_HYBRID_K3_K2) ? S1_IE2_K3 :
         (st == COMB_CROSS_L)      ? S1_CROSS_L :
@@ -6443,6 +6442,9 @@ uint64_t comb_mine_batch(
     double p_q3_est = 0.0, p_q4_est = 0.0, p_q1_3_est = 0.0, p_q1_4_est = 0.0;
     if (s1_mode == S1_IE2_K3 || s1_mode == S1_HYBRID_K3_K3) {
         p_q3_est = std::max(0.0, (pk0_3 - pk0_2) * pk1_u3);
+    } else if (s1_mode == S1_HYBRID_K4_K3) {
+        p_q3_est = std::max(0.0, (pk0_3 - pk0_2) * pk1_u3);
+        p_q4_est = std::max(0.0, (pk0_4 - pk0_3) * pk1_u3);
     } else if (s1_mode == S1_IE3_M0_LUT3) {
         p_q3_est = std::max(0.0, (pk0_3 - pk0_2) * ie2_m3_keep_frac(0) * pk1_u3);
     } else if (s1_mode == S1_SPLIT_K4) {
@@ -6485,6 +6487,9 @@ uint64_t comb_mine_batch(
     } else if (s1_mode == S1_HYBRID_K3_K3) {
         s1_fn = slot0_first ? (const void*)k_stage1_combined_filter<3, 3, S1_HYBRID_K3_K3, true>
                             : (const void*)k_stage1_combined_filter<3, 3, S1_HYBRID_K3_K3, false>;
+    } else if (s1_mode == S1_HYBRID_K4_K3) {
+        s1_fn = slot0_first ? (const void*)k_stage1_combined_filter<4, 3, S1_HYBRID_K4_K3, true>
+                            : (const void*)k_stage1_combined_filter<4, 3, S1_HYBRID_K4_K3, false>;
     } else if (s1_mode == S1_IE3_M0_LUT3) {
         s1_fn = (const void*)k_stage1_combined_filter<3, 3, S1_IE3_M0_LUT3, true>;
     } else if (s1_mode == S1_IE2_K3) {
@@ -6524,99 +6529,104 @@ uint64_t comb_mine_batch(
         comb_pin_l2(e, e->stream_s2, s0.d_hot_arena, s0.hot_pin_bytes);
     }
 
+    CombS1Params h_s1{
+        s0.d_act_bits, s1.d_act_bits,
+        s0.d_aid, s1.d_aid,
+        s0.d_d5m,
+        s0.d_single, s1.d_single,
+        nullptr, nullptr, nullptr,
+        {e->qslot[0].d_s1_qs, e->qslot[1].d_s1_qs},
+        {e->qslot[0].d_hits,  e->qslot[1].d_hits},
+        s0.N, s1.N, s0.M, s1.M, r1_triple,
+        (s1_mode == S1_IE3_M0_LUT3) ? 0u : ((s1_mode == S1_IE2_K3) ? m3_max : 32u),
+        MAX_HITS_COMB
+    };
+    CK(cudaMemcpyToSymbolAsync(c_s1, &h_s1, sizeof(CombS1Params), 0, cudaMemcpyHostToDevice, e->stream));
+
     auto launch_s1_async = [&](int qidx, uint32_t cur_start, uint32_t cur_cnt) {
         QueueSlot &qs = e->qslot[qidx];
         // Clear queue counts [0..4], P6 work counters [6..9], and per-slot hits[0] before Stage 1!
         CK(cudaMemsetAsync(qs.d_q_cnts, 0, 10u * sizeof(uint32_t), e->stream));
         CK(cudaMemsetAsync(qs.d_hits, 0, sizeof(uint32_t), e->stream));
+        const uint32_t uq = (uint32_t)qidx;
         if (s1_mode == S1_LUT_K2_K2) {
             if (slot0_first) {
                 k_stage1_combined_filter<2, 2, S1_LUT_K2_K2, true><<<s1_blocks, 256, s1_smem, e->stream>>>(
-                    s0.N, s1.N, cur_start, cur_cnt, d_bytes_first, s0.d_act_bits, s1.d_act_bits, s0.d_aid, s1.d_aid, s0.d_d5m, 32u,
-                    s0.d_single, s1.d_single, 0u, 0u, 0u, nullptr, nullptr, nullptr, qs.d_s1_qs, qs.d_hits, MAX_HITS_COMB, k_one, e->d_abort);
+                    cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort);
             } else {
                 k_stage1_combined_filter<2, 2, S1_LUT_K2_K2, false><<<s1_blocks, 256, s1_smem, e->stream>>>(
-                    s0.N, s1.N, cur_start, cur_cnt, d_bytes_first, s0.d_act_bits, s1.d_act_bits, s0.d_aid, s1.d_aid, s0.d_d5m, 32u,
-                    s0.d_single, s1.d_single, 0u, 0u, 0u, nullptr, nullptr, nullptr, qs.d_s1_qs, qs.d_hits, MAX_HITS_COMB, k_one, e->d_abort);
+                    cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort);
             }
         } else if (s1_mode == S1_LUT_K2_K3) {
             if (slot0_first) {
                 k_stage1_combined_filter<2, 3, S1_LUT_K2_K3, true><<<s1_blocks, 256, s1_smem, e->stream>>>(
-                    s0.N, s1.N, cur_start, cur_cnt, d_bytes_first, s0.d_act_bits, s1.d_act_bits, s0.d_aid, s1.d_aid, s0.d_d5m, 32u,
-                    s0.d_single, s1.d_single, s0.M, s1.M, r1_triple, nullptr, nullptr, nullptr, qs.d_s1_qs, qs.d_hits, MAX_HITS_COMB, k_one, e->d_abort);
+                    cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort);
             } else {
                 k_stage1_combined_filter<2, 3, S1_LUT_K2_K3, false><<<s1_blocks, 256, s1_smem, e->stream>>>(
-                    s0.N, s1.N, cur_start, cur_cnt, d_bytes_first, s0.d_act_bits, s1.d_act_bits, s0.d_aid, s1.d_aid, s0.d_d5m, 32u,
-                    s0.d_single, s1.d_single, s0.M, s1.M, r1_triple, nullptr, nullptr, nullptr, qs.d_s1_qs, qs.d_hits, MAX_HITS_COMB, k_one, e->d_abort);
+                    cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort);
             }
         } else if (s1_mode == S1_HYBRID_K3_K3) {
             if (slot0_first) {
                 k_stage1_combined_filter<3, 3, S1_HYBRID_K3_K3, true><<<s1_blocks, 256, s1_smem, e->stream>>>(
-                    s0.N, s1.N, cur_start, cur_cnt, d_bytes_first, s0.d_act_bits, s1.d_act_bits, s0.d_aid, s1.d_aid, s0.d_d5m, 32u,
-                    s0.d_single, s1.d_single, s0.M, s1.M, r1_triple, nullptr, nullptr, nullptr, qs.d_s1_qs, qs.d_hits, MAX_HITS_COMB, k_one, e->d_abort);
+                    cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort);
             } else {
                 k_stage1_combined_filter<3, 3, S1_HYBRID_K3_K3, false><<<s1_blocks, 256, s1_smem, e->stream>>>(
-                    s0.N, s1.N, cur_start, cur_cnt, d_bytes_first, s0.d_act_bits, s1.d_act_bits, s0.d_aid, s1.d_aid, s0.d_d5m, 32u,
-                    s0.d_single, s1.d_single, s0.M, s1.M, r1_triple, nullptr, nullptr, nullptr, qs.d_s1_qs, qs.d_hits, MAX_HITS_COMB, k_one, e->d_abort);
+                    cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort);
+            }
+        } else if (s1_mode == S1_HYBRID_K4_K3) {
+            if (slot0_first) {
+                k_stage1_combined_filter<4, 3, S1_HYBRID_K4_K3, true><<<s1_blocks, 256, s1_smem, e->stream>>>(
+                    cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort);
+            } else {
+                k_stage1_combined_filter<4, 3, S1_HYBRID_K4_K3, false><<<s1_blocks, 256, s1_smem, e->stream>>>(
+                    cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort);
             }
         } else if (s1_mode == S1_IE3_M0_LUT3) {
             k_stage1_combined_filter<3, 3, S1_IE3_M0_LUT3, true><<<s1_blocks, 256, s1_smem, e->stream>>>(
-                s0.N, s1.N, cur_start, cur_cnt, d_bytes_first, s0.d_act_bits, s1.d_act_bits, s0.d_aid, s1.d_aid, s0.d_d5m, 0u,
-                s0.d_single, s1.d_single, s0.M, s1.M, r1_triple, nullptr, nullptr, nullptr, qs.d_s1_qs, qs.d_hits, MAX_HITS_COMB, k_one, e->d_abort);
+                cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort);
         } else if (s1_mode == S1_IE2_K3) {
             k_stage1_combined_filter<3, 2, S1_IE2_K3, true><<<s1_blocks, 256, s1_smem, e->stream>>>(
-                s0.N, s1.N, cur_start, cur_cnt, d_bytes_first, s0.d_act_bits, s1.d_act_bits, s0.d_aid, s1.d_aid, s0.d_d5m, m3_max,
-                s0.d_single, s1.d_single, 0u, 0u, 0u, nullptr, nullptr, nullptr, qs.d_s1_qs, qs.d_hits, MAX_HITS_COMB, k_one, e->d_abort);
+                cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort);
         } else if (s1_mode == S1_CROSS_L) {
             k_stage1_combined_filter<4, 4, S1_CROSS_L, true><<<s1_blocks, 256, s1_smem, e->stream>>>(
-                s0.N, s1.N, cur_start, cur_cnt, d_bytes_first, s0.d_act_bits, s1.d_act_bits, s0.d_aid, s1.d_aid, s0.d_d5m, 32u,
-                s0.d_single, s1.d_single, 0u, 0u, 0u, nullptr, nullptr, nullptr, qs.d_s1_qs, qs.d_hits, MAX_HITS_COMB, k_one, e->d_abort);
+                cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort);
         } else if (s1_mode == S1_HYBRID_K2_K4) {
             k_stage1_combined_filter<2, 4, S1_HYBRID_K2_K4, true><<<s1_blocks, 256, s1_smem, e->stream>>>(
-                s0.N, s1.N, cur_start, cur_cnt, d_bytes_first, s0.d_act_bits, s1.d_act_bits, s0.d_aid, s1.d_aid, s0.d_d5m, 32u,
-                s0.d_single, s1.d_single, 0u, 0u, 0u, nullptr, nullptr, nullptr, qs.d_s1_qs, qs.d_hits, MAX_HITS_COMB, k_one, e->d_abort);
+                cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort);
         } else if (s1_mode == S1_SPLIT_K4) {
             if (use_p1) {
                 if (slot0_first) {
                     k_stage1_combined_filter<4, 2, S1_SPLIT_K4, true><<<s1_blocks, 256, s1_smem, e->stream>>>(
-                        s0.N, s1.N, cur_start, cur_cnt, d_bytes_first, s0.d_act_bits, s1.d_act_bits, s0.d_aid, s1.d_aid, s0.d_d5m, 32u,
-                        s0.d_single, s1.d_single, 0u, 0u, 0u, nullptr, nullptr, nullptr, qs.d_s1_qs, qs.d_hits, MAX_HITS_COMB, k_one, e->d_abort);
+                        cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort);
                 } else {
                     k_stage1_combined_filter<4, 2, S1_SPLIT_K4, false><<<s1_blocks, 256, s1_smem, e->stream>>>(
-                        s0.N, s1.N, cur_start, cur_cnt, d_bytes_first, s0.d_act_bits, s1.d_act_bits, s0.d_aid, s1.d_aid, s0.d_d5m, 32u,
-                        s0.d_single, s1.d_single, 0u, 0u, 0u, nullptr, nullptr, nullptr, qs.d_s1_qs, qs.d_hits, MAX_HITS_COMB, k_one, e->d_abort);
+                        cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort);
                 }
             } else {
                 if (slot0_first) {
                     k_stage1_combined_filter<4, 1, S1_SPLIT_K4, true><<<s1_blocks, 256, s1_smem, e->stream>>>(
-                        s0.N, s1.N, cur_start, cur_cnt, d_bytes_first, s0.d_act_bits, s1.d_act_bits, s0.d_aid, s1.d_aid, s0.d_d5m, 32u,
-                        s0.d_single, s1.d_single, 0u, 0u, 0u, nullptr, nullptr, nullptr, qs.d_s1_qs, qs.d_hits, MAX_HITS_COMB, k_one, e->d_abort);
+                        cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort);
                 } else {
                     k_stage1_combined_filter<4, 1, S1_SPLIT_K4, false><<<s1_blocks, 256, s1_smem, e->stream>>>(
-                        s0.N, s1.N, cur_start, cur_cnt, d_bytes_first, s0.d_act_bits, s1.d_act_bits, s0.d_aid, s1.d_aid, s0.d_d5m, 32u,
-                        s0.d_single, s1.d_single, 0u, 0u, 0u, nullptr, nullptr, nullptr, qs.d_s1_qs, qs.d_hits, MAX_HITS_COMB, k_one, e->d_abort);
+                        cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort);
                 }
             }
         } else {
             if (use_p1) {
                 if (slot0_first) {
                     k_stage1_combined_filter<4, 2, S1_FALLBACK_K4, true><<<s1_blocks, 256, s1_smem, e->stream>>>(
-                        s0.N, s1.N, cur_start, cur_cnt, d_bytes_first, s0.d_act_bits, s1.d_act_bits, s0.d_aid, s1.d_aid, s0.d_d5m, 32u,
-                        s0.d_single, s1.d_single, 0u, 0u, 0u, nullptr, nullptr, nullptr, qs.d_s1_qs, qs.d_hits, MAX_HITS_COMB, k_one, e->d_abort);
+                        cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort);
                 } else {
                     k_stage1_combined_filter<4, 2, S1_FALLBACK_K4, false><<<s1_blocks, 256, s1_smem, e->stream>>>(
-                        s0.N, s1.N, cur_start, cur_cnt, d_bytes_first, s0.d_act_bits, s1.d_act_bits, s0.d_aid, s1.d_aid, s0.d_d5m, 32u,
-                        s0.d_single, s1.d_single, 0u, 0u, 0u, nullptr, nullptr, nullptr, qs.d_s1_qs, qs.d_hits, MAX_HITS_COMB, k_one, e->d_abort);
+                        cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort);
                 }
             } else {
                 if (slot0_first) {
                     k_stage1_combined_filter<4, 1, S1_FALLBACK_K4, true><<<s1_blocks, 256, s1_smem, e->stream>>>(
-                        s0.N, s1.N, cur_start, cur_cnt, d_bytes_first, s0.d_act_bits, s1.d_act_bits, s0.d_aid, s1.d_aid, s0.d_d5m, 32u,
-                        s0.d_single, s1.d_single, 0u, 0u, 0u, nullptr, nullptr, nullptr, qs.d_s1_qs, qs.d_hits, MAX_HITS_COMB, k_one, e->d_abort);
+                        cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort);
                 } else {
                     k_stage1_combined_filter<4, 1, S1_FALLBACK_K4, false><<<s1_blocks, 256, s1_smem, e->stream>>>(
-                        s0.N, s1.N, cur_start, cur_cnt, d_bytes_first, s0.d_act_bits, s1.d_act_bits, s0.d_aid, s1.d_aid, s0.d_d5m, 32u,
-                        s0.d_single, s1.d_single, 0u, 0u, 0u, nullptr, nullptr, nullptr, qs.d_s1_qs, qs.d_hits, MAX_HITS_COMB, k_one, e->d_abort);
+                        cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort);
                 }
             }
         }
@@ -6752,7 +6762,19 @@ uint64_t comb_mine_batch(
                                 qs.d_hits, MAX_HITS_COMB, k_one, e->d_abort);
                         }
                     } else if (k_spec == 4 && !swap_slots) {
-                        if (e->small_l2) {
+                        if (use_t1) {
+                            if (e->small_l2) {
+                                k_stage2_hybrid_p6_sm120<4, true, false, true, true><<<eblk, 256, 0, e->stream_s2>>>(
+                                    nq, lu.M, d_wctr, d_q, ev.d_l5d, ev.d_meta4, ev.d_l4_row, ev.d_l5in_p4, ev.d_l5in_p8,
+                                    ev.d_cl6g_i8, ev.d_cl6g, lu.d_single, d_lu_pair, lu.d_triple,
+                                    qs.d_hits, MAX_HITS_COMB, k_one, e->d_abort);
+                            } else {
+                                k_stage2_hybrid_p6_sm120<4, true, false, false, true><<<eblk, 256, 0, e->stream_s2>>>(
+                                    nq, lu.M, d_wctr, d_q, ev.d_l5d, ev.d_meta4, ev.d_l4_row, ev.d_l5in_p4, ev.d_l5in_p8,
+                                    ev.d_cl6g_i8, ev.d_cl6g, lu.d_single, d_lu_pair, lu.d_triple,
+                                    qs.d_hits, MAX_HITS_COMB, k_one, e->d_abort);
+                            }
+                        } else if (e->small_l2) {
                             k_stage2_hybrid_p6_sm120<4, true, false, true><<<eblk, 256, 0, e->stream_s2>>>(
                                 nq, lu.M, d_wctr, d_q, ev.d_l5d, ev.d_meta4, ev.d_l4_row, ev.d_l5in_p4, ev.d_l5in_p8,
                                 ev.d_cl6g_i8, ev.d_cl6g, lu.d_single, d_lu_pair, nullptr,
@@ -6802,10 +6824,17 @@ uint64_t comb_mine_batch(
                                 qs.d_hits, MAX_HITS_COMB, k_one, e->d_abort);
                         }
                     } else if (k_spec == 4 && !swap_slots) {
-                        k_stage2_hybrid_p6_sm75<4, true, false><<<eblk, 256, 0, e->stream_s2>>>(
-                            nq, lu.M, d_wctr, d_q, ev.d_l5d, ev.d_meta4, ev.d_l4_row, ev.d_l5in_p8,
-                            ev.d_cl6g_i8, ev.d_cl6g, lu.d_single, d_lu_pair, nullptr,
-                            qs.d_hits, MAX_HITS_COMB, k_one, e->d_abort);
+                        if (use_t1) {
+                            k_stage2_hybrid_p6_sm75<4, true, false, true><<<eblk, 256, 0, e->stream_s2>>>(
+                                nq, lu.M, d_wctr, d_q, ev.d_l5d, ev.d_meta4, ev.d_l4_row, ev.d_l5in_p8,
+                                ev.d_cl6g_i8, ev.d_cl6g, lu.d_single, d_lu_pair, lu.d_triple,
+                                qs.d_hits, MAX_HITS_COMB, k_one, e->d_abort);
+                        } else {
+                            k_stage2_hybrid_p6_sm75<4, true, false><<<eblk, 256, 0, e->stream_s2>>>(
+                                nq, lu.M, d_wctr, d_q, ev.d_l5d, ev.d_meta4, ev.d_l4_row, ev.d_l5in_p8,
+                                ev.d_cl6g_i8, ev.d_cl6g, lu.d_single, d_lu_pair, nullptr,
+                                qs.d_hits, MAX_HITS_COMB, k_one, e->d_abort);
+                        }
                     } else if (k_spec == 3 && swap_slots) {
                         k_stage2_hybrid_p6_sm75<3, true, true><<<eblk, 256, 0, e->stream_s2>>>(
                             nq, lu.M, d_wctr, d_q, ev.d_l5d, ev.d_meta4, ev.d_l4_row, ev.d_l5in_p8,
@@ -7197,7 +7226,7 @@ bool comb_verify_strategy_parity(
     } else if (eff_st == COMB_IE3_M0_LUT3 && r1_lim < 3u) {
         eff_st = COMB_LUT_K2_K2;
     }
-    if (eff_st == COMB_HYBRID_K3_K3 && (!has_p0 || !has_p1 || r1_lim < 3u)) {
+    if ((eff_st == COMB_HYBRID_K3_K3 || eff_st == COMB_HYBRID_K4_K3) && (!has_p0 || !has_p1 || r1_lim < 3u)) {
         eff_st = (has_p0 && has_p1) ? COMB_CROSS_L : (has_p1 ? COMB_HYBRID_K4_K2 : COMB_HYBRID_K4_K1);
     }
 
@@ -7212,6 +7241,7 @@ bool comb_verify_strategy_parity(
     else if (eff_st == COMB_LUT_K2_K2)    { K0_max = 2; K1_max = 2; }
     else if (eff_st == COMB_LUT_K2_K3)    { K0_max = 2; K1_max = 3; use_t1_filter = true; }
     else if (eff_st == COMB_HYBRID_K3_K3) { K0_max = 3; K1_max = 3; use_t1_filter = true; }
+    else if (eff_st == COMB_HYBRID_K4_K3) { K0_max = 4; K1_max = 3; use_t1_filter = true; }
     else if (eff_st == COMB_IE3_M0_LUT3)  { K0_max = 3; K1_max = 3; use_m3_filter = true; m3_max = 0u; use_t1_filter = true; }
     else if (eff_st == COMB_LUT_K1_K1)    { K0_max = 1; K1_max = 1; }
     else if (eff_st == COMB_HYBRID_K2_K4) { K0_max = 2; K1_max = 4; }

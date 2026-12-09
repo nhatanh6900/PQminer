@@ -276,7 +276,7 @@ int main(int argc, char **argv) {
 
     // Test 3: Explicit edge-case nonces (k=0,1,2-dup,3-normal,3-dup,3-m_all3==0,4,>=5,wraparound,Cross-L k1=3/4)
     printf("[TEST3] Scanning for edge-case nonces (k=0, 1, 2-dup, 3-ie2, 3-dup, 3-m0, 4, k1=3/4, >=5, wraparound)...\n");
-    std::vector<uint32_t> probe_honest, probe_h42, probe_ie2, probe_h41, probe_l22, probe_l11, probe_s1, probe_cross, probe_h24, probe_l23, probe_h33, probe_ie3l3;
+    std::vector<uint32_t> probe_honest, probe_h42, probe_ie2, probe_h41, probe_l22, probe_l11, probe_s1, probe_cross, probe_h24, probe_l23, probe_h33, probe_h43, probe_ie3l3;
     bool got_k0_0 = false, got_k0_2dup = false, got_k0_3 = false, got_k0_3dup = false, got_k0_3m0 = false;
     bool got_k0_4 = false, got_k0_ge5 = false;
     bool got_k1_0 = false, got_k1_2dup = false, got_k1_3 = false, got_k1_3_tri = false, got_k1_4 = false, got_k1_ge5 = false;
@@ -352,14 +352,21 @@ int main(int argc, char **argv) {
             if (m_all3 == 0u && probe_ie3l3.size() < 12) probe_ie3l3.push_back(n);
             if (probe_ie2.size() < 20) probe_ie2.push_back(n);
         }
-        if (k0 == 4 && k1 <= 2 && !got_k0_4) { got_k0_4 = true; probe_h42.push_back(n); probe_cross.push_back(n); probe_honest.push_back(n); if (k1 <= 1) probe_h41.push_back(n); }
+        if (k0 == 4 && k1 <= 2 && !got_k0_4) { got_k0_4 = true; probe_h42.push_back(n); probe_h43.push_back(n); probe_cross.push_back(n); probe_honest.push_back(n); if (k1 <= 1) probe_h41.push_back(n); }
+        if (k0 == 4 && k1 <= 3 && probe_h43.size() < 20) {
+            if (k1 <= 2) probe_h43.push_back(n);
+            else {
+                uint16_t c0 = aid1_map[a1[0]], c1 = aid1_map[a1[1]], c2 = aid1_map[a1[2]];
+                if (c0 != c1 && c1 != c2 && c0 != c2 && c0 < 256u && c1 < 256u && c2 < 256u) probe_h43.push_back(n);
+            }
+        }
         if (k0 <= 2 && k1 == 3 && !got_k1_3) { got_k1_3 = true; probe_cross.push_back(n); probe_h24.push_back(n); probe_honest.push_back(n); }
         if (k0 <= 3 && k1 == 3) {
             uint16_t c0 = aid1_map[a1[0]], c1 = aid1_map[a1[1]], c2 = aid1_map[a1[2]];
             if (c0 != c1 && c1 != c2 && c0 != c2 && c0 < 256u && c1 < 256u && c2 < 256u) {
-                if (!got_k1_3_tri && k0 <= 2) { got_k1_3_tri = true; probe_l23.push_back(n); probe_h33.push_back(n); probe_ie3l3.push_back(n); }
+                if (!got_k1_3_tri && k0 <= 2) { got_k1_3_tri = true; probe_l23.push_back(n); probe_h33.push_back(n); probe_h43.push_back(n); probe_ie3l3.push_back(n); }
                 if (k0 <= 2 && probe_l23.size() < 12) { probe_l23.push_back(n); probe_ie3l3.push_back(n); }
-                if (probe_h33.size() < 12) probe_h33.push_back(n);
+                if (probe_h33.size() < 12) { probe_h33.push_back(n); probe_h43.push_back(n); }
                 if (k0 == 3 && (d5m0[a0[0]] & d5m0[a0[1]] & d5m0[a0[2]]) == 0u && probe_ie3l3.size() < 16) probe_ie3l3.push_back(n);
             }
         }
@@ -403,6 +410,7 @@ int main(int argc, char **argv) {
     for (uint32_t n : probe_l22)    if (!probe_exact_gpu(eng, COMB_LUT_K2_K2,    wh[0], wh[1], hdr, n)) return 3;
     for (uint32_t n : probe_l23)    if (!probe_exact_gpu(eng, COMB_LUT_K2_K3,    wh[0], wh[1], hdr, n)) return 3;
     for (uint32_t n : probe_h33)    if (!probe_exact_gpu(eng, COMB_HYBRID_K3_K3, wh[0], wh[1], hdr, n)) return 3;
+    for (uint32_t n : probe_h43)    if (!probe_exact_gpu(eng, COMB_HYBRID_K4_K3, wh[0], wh[1], hdr, n)) return 3;
     for (uint32_t n : probe_ie3l3)  if (!probe_exact_gpu(eng, COMB_IE3_M0_LUT3,  wh[0], wh[1], hdr, n)) return 3;
     for (uint32_t n : probe_l11)    if (!probe_exact_gpu(eng, COMB_LUT_K1_K1,    wh[0], wh[1], hdr, n)) return 3;
     for (uint32_t n : probe_s1)     if (!probe_exact_gpu(eng, COMB_SINGLE_SLOT1, wh[0], wh[1], hdr, n)) return 3;
@@ -410,15 +418,15 @@ int main(int argc, char **argv) {
     // Also test nonce near 0xFFFFFFFF wraparound!
     if (!probe_exact_gpu(eng, COMB_HONEST, wh[0], wh[1], hdr, 0xFFFFFFFEu)) return 3;
     if (!probe_exact_gpu(eng, COMB_HONEST, wh[0], wh[1], hdr, 0xFFFFFFFFu)) return 3;
-    printf("[TEST3] Exact probe_ticket (ticket vs ticket-1) across ALL edge cases & 12 modes -> PASS!\n");
+    printf("[TEST3] Exact probe_ticket (ticket vs ticket-1) across ALL edge cases & 13 modes -> PASS!\n");
 
-    // Test 4: Range parity across all 11 combined strategies + explicit IE2 m3_max sweep (0, 2, 5, 32)
-    const CombinedStrategy strats[11] = {
+    // Test 4: Range parity across all 12 combined strategies + explicit IE2 m3_max sweep (0, 2, 5, 32)
+    const CombinedStrategy strats[12] = {
         COMB_HONEST, COMB_HYBRID_K4_K2, COMB_CROSS_L, COMB_HYBRID_K2_K4,
-        COMB_IE2_K3, COMB_HYBRID_K4_K1, COMB_LUT_K2_K2, COMB_LUT_K2_K3, COMB_HYBRID_K3_K3, COMB_IE3_M0_LUT3, COMB_LUT_K1_K1
+        COMB_IE2_K3, COMB_HYBRID_K4_K1, COMB_LUT_K2_K2, COMB_LUT_K2_K3, COMB_HYBRID_K3_K3, COMB_HYBRID_K4_K3, COMB_IE3_M0_LUT3, COMB_LUT_K1_K1
     };
-    const uint32_t counts[11] = { 2048u, 16384u, 16384u, 16384u, 32768u, 16384u, 32768u, 32768u, 32768u, 32768u, 65536u };
-    for (int i = 0; i < 11; ++i) {
+    const uint32_t counts[12] = { 2048u, 16384u, 16384u, 16384u, 32768u, 16384u, 32768u, 32768u, 32768u, 32768u, 32768u, 65536u };
+    for (int i = 0; i < 12; ++i) {
         if (!comb_verify_strategy_parity(eng, strats[i], hdr, 700000u + 100000u * (uint32_t)i, counts[i], nullptr, nullptr)) {
             return 4;
         }
@@ -639,6 +647,7 @@ int main(int argc, char **argv) {
             { "lut22",       COMB_LUT_K2_K2,    -1, 33554432u },
             { "lut23",       COMB_LUT_K2_K3,    -1, 134217728u },
             { "hybrid33",    COMB_HYBRID_K3_K3, -1, 67108864u },
+            { "hybrid43",    COMB_HYBRID_K4_K3, -1, 67108864u },
             { "ie3_lut3",    COMB_IE3_M0_LUT3,  -1, 134217728u },
             { "lut11",       COMB_LUT_K1_K1,    -1, 67108864u },
         };
