@@ -101,8 +101,20 @@ class TestBreakevenMath(unittest.TestCase):
         neb_usd_day = pg.compute_neb_usd_day_at_diff(neb_mh, actual, reward, p_neb, fee)
         self.assertAlmostEqual(neb_usd_day, r_prl, places=8)
 
-    def test_all_six_gpu_profiles_d_be(self) -> None:
-        expected_profiles = {"5070ti", "5060", "4060ti", "3070", "2080ti", "2080s", "2080"}
+    def test_all_37_gpu_profiles_d_be(self) -> None:
+        expected_profiles = {
+            # RTX 20-series (8)
+            "2060", "2060_12g", "2060s", "2070", "2070s", "2080", "2080s", "2080ti",
+            # RTX 30-series (10)
+            "3060_12g", "3060_8g", "3060ti", "3070", "3070ti",
+            "3080_10g", "3080_12g", "3080ti", "3090", "3090ti",
+            # RTX 40-series (11)
+            "4060", "4060ti", "4060ti16g", "4070", "4070s", "4070ti", "4070tis",
+            "4080", "4080s", "4090", "4090d",
+            # RTX 50-series (8)
+            "5060", "5060ti", "5060ti16g", "5070", "5070ti", "5080", "5090", "5090d",
+        }
+        self.assertEqual(len(pg.GPU_PROFILES), 37)
         self.assertEqual(set(pg.GPU_PROFILES.keys()), expected_profiles)
 
         prl_net_hs = 8.43e19
@@ -113,10 +125,19 @@ class TestBreakevenMath(unittest.TestCase):
         fee = 0.03
         elec = 0.115
 
-        results = {}
+        results_peak = {}
+        results_pqhop = {}
         for name, prof in pg.GPU_PROFILES.items():
+            self.assertGreater(prof.sm, 0, msg=name)
+            self.assertGreater(prof.l2_mb, 0.0, msg=name)
+            self.assertGreater(prof.vram_gb, 0, msg=name)
+            self.assertGreater(prof.pqhop_th, 0.0, msg=name)
+            expected_fp8 = name.startswith("50")
+            self.assertEqual(prof.supports_fp8, expected_fp8, msg=name)
+
+            # PeakMiner D_be parity
             prl_day = pg.compute_pearl_usd_day(
-                prof.pearl_th, prl_net_hs, prl_rew, prl_bt, prl_usd, pearl_fee=0.01
+                prof.effective_pearl_th("peakminer"), prl_net_hs, prl_rew, prl_bt, prl_usd, pearl_fee=0.01
             )
             d_be = pg.compute_breakeven_difficulty(
                 neb_mh=prof.neb_mh,
@@ -129,18 +150,37 @@ class TestBreakevenMath(unittest.TestCase):
             )
             self.assertGreater(prl_day, 0.0, msg=name)
             self.assertGreater(d_be, 0.0, msg=name)
-
-            # Verify net profit parity at D = D_be accounting for power delta
             neb_rev = pg.compute_neb_usd_day_at_diff(prof.neb_mh, d_be, 19.0, neb_usd, fee)
             power_delta_cost = pg.compute_power_delta_usd_day(prof.power_delta_w, elec)
             self.assertAlmostEqual(neb_rev - power_delta_cost, prl_day, places=6, msg=name)
-            results[name] = d_be
+            results_peak[name] = d_be
 
-        # Turing/Ampere GPUs lacking FP8 TC must have higher D_be than 5070 Ti
-        self.assertGreater(results["2080ti"], results["5070ti"] * 2.5)
-        self.assertGreater(results["2080s"], results["5070ti"] * 2.5)
-        self.assertGreater(results["2080"], results["5070ti"] * 2.5)
-        self.assertGreater(results["3070"], results["5070ti"])
+            # pqminer-v3-hop D_be parity (0% dev fee, pqhop_th)
+            hop_day = pg.compute_pearl_usd_day(
+                prof.effective_pearl_th("pqminer-v3-hop"),
+                prl_net_hs,
+                prl_rew,
+                prl_bt,
+                prl_usd,
+                pearl_fee=0.01,
+                pearl_dev_fee=0.0,
+            )
+            d_be_hop = pg.compute_breakeven_difficulty(
+                neb_mh=prof.neb_mh,
+                reward_neb=19.0,
+                neb_usd=neb_usd,
+                neb_fee=fee,
+                pearl_net_usd_day=hop_day,
+                power_delta_w=prof.pqhop_power_delta_w,
+                elec_usd_kwh=elec,
+            )
+            self.assertGreater(d_be_hop, 0.0, msg=name)
+            results_pqhop[name] = d_be_hop
+
+        # 5090D has cut-down compute/Pearl TH (318.2 vs 448.2) so its NEB breakeven D_be is higher than 5090
+        self.assertGreater(results_peak["5090d"], results_peak["5090"])
+        # Under pqminer-v3-hop (no Turing/Ampere INT8 IMMA parity), 2080 Ti has higher NEB D_be than 5070 Ti
+        self.assertGreater(results_pqhop["2080ti"], results_pqhop["5070ti"])
 
     def test_invalid_inputs_return_zero_safely(self) -> None:
         self.assertEqual(pg.compute_breakeven_difficulty(0.0, 19.0, 0.22, 0.03, 3.0), 0.0)
@@ -521,7 +561,7 @@ class TestCliAndLogHealth(unittest.TestCase):
             payload = json.loads(buf.getvalue())
             self.assertEqual(payload["phase"], "POSTFORK")
             self.assertEqual(payload["recommended_mode"], "POSTFORK_NEB")
-            self.assertEqual(len(payload["gpu_profiles_table"]), 7)
+            self.assertEqual(len(payload["gpu_profiles_table"]), 37)
 
             buf2 = io.StringIO()
             with redirect_stdout(buf2):
@@ -773,6 +813,78 @@ class TestCliAndLogHealth(unittest.TestCase):
         # Only started warm_yield ONCE on tick 1; rc=2 on tick 2 must stop and never respawn
         self.assertEqual(start_calls, [("POSTFORK_NEB", True, 0.0001)])
         self.assertIn("POSTFORK_NEB", stop_calls)
+
+    def test_gpu_profile_aliases_and_nvidia_smi_matching(self) -> None:
+        # Aliases resolve cleanly in parse_args
+        for alias, canonical in pg.GPU_PROFILE_ALIASES.items():
+            cfg = pg.parse_args(["--gpu-profile", alias])
+            self.assertEqual(cfg.gpu_profile, canonical)
+            self.assertEqual(cfg.pearl_th, pg.GPU_PROFILES[canonical].pearl_th)
+
+        # Exact nvidia-smi name + VRAM matching (all tricky variants across 20/30/40/50)
+        cases = [
+            ("NVIDIA GeForce RTX 5090 D", 32607, "5090d"),
+            ("NVIDIA GeForce RTX 5090", 32607, "5090"),
+            ("NVIDIA GeForce RTX 5080", 16303, "5080"),
+            ("NVIDIA GeForce RTX 5070 Ti", 16303, "5070ti"),
+            ("NVIDIA GeForce RTX 5070", 12282, "5070"),
+            ("NVIDIA GeForce RTX 5060 Ti", 16311, "5060ti16g"),
+            ("NVIDIA GeForce RTX 5060 Ti", 8151, "5060ti"),
+            ("NVIDIA GeForce RTX 5060", 8151, "5060"),
+            ("NVIDIA GeForce RTX 4090 D", 24564, "4090d"),
+            ("NVIDIA GeForce RTX 4090", 24564, "4090"),
+            ("NVIDIA GeForce RTX 4080 SUPER", 16376, "4080s"),
+            ("NVIDIA GeForce RTX 4070 Ti SUPER", 16376, "4070tis"),
+            ("NVIDIA GeForce RTX 4070 Ti", 12282, "4070ti"),
+            ("NVIDIA GeForce RTX 4070 SUPER", 12282, "4070s"),
+            ("NVIDIA GeForce RTX 4060 Ti", 16380, "4060ti16g"),
+            ("NVIDIA GeForce RTX 4060 Ti", 8188, "4060ti"),
+            ("NVIDIA GeForce RTX 4060", 8188, "4060"),
+            ("NVIDIA GeForce RTX 3090 Ti", 24564, "3090ti"),
+            ("NVIDIA GeForce RTX 3080 Ti", 12288, "3080ti"),
+            ("NVIDIA GeForce RTX 3080", 12288, "3080_12g"),
+            ("NVIDIA GeForce RTX 3080", 10240, "3080_10g"),
+            ("NVIDIA GeForce RTX 3070 Ti", 8192, "3070ti"),
+            ("NVIDIA GeForce RTX 3060 Ti", 8192, "3060ti"),
+            ("NVIDIA GeForce RTX 3060", 12288, "3060_12g"),
+            ("NVIDIA GeForce RTX 3060", 8192, "3060_8g"),
+            ("NVIDIA GeForce RTX 2080 Ti", 11264, "2080ti"),
+            ("NVIDIA GeForce RTX 2080 SUPER", 8192, "2080s"),
+            ("NVIDIA GeForce RTX 2070 SUPER", 8192, "2070s"),
+            ("NVIDIA GeForce RTX 2060 SUPER", 8192, "2060s"),
+            ("NVIDIA GeForce RTX 2060", 12288, "2060_12g"),
+            ("NVIDIA GeForce RTX 2060", 6144, "2060"),
+        ]
+        for raw_name, vram_mib, expected in cases:
+            self.assertEqual(
+                pg.match_gpu_profile_from_nvidia_smi(raw_name, vram_mib),
+                expected,
+                msg=f"{raw_name} ({vram_mib} MiB)",
+            )
+        self.assertIsNone(pg.match_gpu_profile_from_nvidia_smi("NVIDIA GTX 1080 Ti", 11264))
+
+        # Mocked nvidia-smi subprocess multi-GPU selection + parse_args("--gpu-profile auto")
+        fake_stdout = "0, NVIDIA GeForce RTX 5070 Ti, 16303\n1, NVIDIA GeForce RTX 3060, 12288\n"
+        fake_proc = mock.MagicMock(returncode=0, stdout=fake_stdout)
+        with mock.patch.object(pg.subprocess, "run", return_value=fake_proc):
+            key0, desc0 = pg.detect_gpu_profile_via_nvidia_smi(0)
+            key1, desc1 = pg.detect_gpu_profile_via_nvidia_smi(1)
+            self.assertEqual(key0, "5070ti")
+            self.assertIn("5070 Ti", desc0)
+            self.assertEqual(key1, "3060_12g")
+            self.assertIn("3060", desc1)
+
+            cfg_auto = pg.parse_args(["--gpu-profile", "auto", "--gpu", "1"])
+            self.assertEqual(cfg_auto.gpu_profile, "3060_12g")
+            self.assertEqual(cfg_auto.pearl_th, pg.GPU_PROFILES["3060_12g"].pearl_th)
+            self.assertEqual(cfg_auto.neb_mh, pg.GPU_PROFILES["3060_12g"].neb_mh)
+            self.assertIn("3060", cfg_auto.auto_detected_gpu)
+
+        # Fallback when nvidia-smi is missing
+        with mock.patch.object(pg.subprocess, "run", side_effect=OSError("missing")):
+            key_fb, desc_fb = pg.detect_gpu_profile_via_nvidia_smi(0)
+            self.assertEqual(key_fb, "5070ti")
+            self.assertIn("unavailable", desc_fb)
 
 
 if __name__ == "__main__":

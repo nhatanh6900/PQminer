@@ -322,15 +322,14 @@ __device__ __forceinline__ void jackpot_tiles_cta(u32 tid, u32 warps, const TrWa
 // Backend 1: Blackwell sm_120a (k_pearl_gemm16_hop)
 // Warp-specialized 384-thread CTA: WG0+WG1 (warps 0..7, 240 regs) IMMA consumers
 // + WG2 (warps 8..11, 24 regs; warp 8 lane 0) async TMA producer + 2-slot tile ring
-// Uses FILL=+64 + L2::evict_first on B' TMA loads + s_tr[12] SMEM transcript -> 0 spill!
+// 2-stage BK=64 unrolled-2 (K_PAIRS=K/128), interleaved LOP3 fold, full s_tr[16] -> 0 spill!
 // -----------------------------------------------------------------------------
 struct __align__(64) TmaDesc {
     u64 opaque[16];
 };
 
 #define G16_THREADS 384
-#define G16_STAGES  3
-#define G16_TR_SMEM_WORDS 12
+#define G16_STAGES  2
 #define G15_BM 256
 #define G15_BN 192
 #define G15_A_BYTES (G15_BM * 64)
@@ -383,67 +382,116 @@ template <int N>
 __device__ __forceinline__ void wg_reg_dealloc() {
     asm volatile("setmaxnreg.dec.sync.aligned.u32 %0;\n" :: "n"(N));
 }
-__device__ __forceinline__ void mbar_wait_hw(u32 addr, u32 parity) {
-    asm volatile(
-        "{\n\t.reg .pred p;\n\t"
-        "WAIT_%=:\n\t"
-        "mbarrier.try_wait.parity.shared::cta.b64 p, [%0], %1, 1000000;\n\t"
-        "@!p bra WAIT_%=;\n\t}"
-        :: "r"(addr), "r"(parity) : "memory");
-}
-__device__ __forceinline__ u64 make_evict_first_policy() {
-    u64 policy;
-    asm volatile("createpolicy.fractional.L2::evict_first.b64 %0, 1.0;\n" : "=l"(policy));
-    return policy;
+template <int SLEEP_NS>
+__device__ __forceinline__ void mbar_wait_fast(u32 addr, u32 parity) {
+    if constexpr (SLEEP_NS == 0) {
+        asm volatile(
+            "{\n\t.reg .pred p;\n\t"
+            "W_%=:\n\t"
+            "mbarrier.try_wait.parity.shared::cta.b64 p, [%0], %1;\n\t"
+            "@!p bra W_%=;\n\t}"
+            :: "r"(addr), "r"(parity) : "memory");
+    } else {
+        asm volatile(
+            "{\n\t.reg .pred p;\n\t"
+            "W_%=:\n\t"
+            "mbarrier.try_wait.parity.shared::cta.b64 p, [%0], %1, %2;\n\t"
+            "@!p bra W_%=;\n\t}"
+            :: "r"(addr), "r"(parity), "n"(SLEEP_NS) : "memory");
+    }
 }
 __device__ __forceinline__ void tma_load_2d_cta(u32 dst, const TmaDesc *map, int x, int y, u32 mbar) {
     asm volatile(
         "cp.async.bulk.tensor.2d.shared::cta.global.mbarrier::complete_tx::bytes [%0], [%1, {%2, %3}], [%4];\n"
         :: "r"(dst), "l"(map), "r"(x), "r"(y), "r"(mbar) : "memory");
 }
-__device__ __forceinline__ void tma_load_2d_cta_evict(u32 dst, const TmaDesc *map, int x, int y, u32 mbar, u64 policy) {
-    asm volatile(
-        "cp.async.bulk.tensor.2d.shared::cta.global.mbarrier::complete_tx::bytes.L2::cache_hint [%0], [%1, {%2, %3}], [%4], %5;\n"
-        :: "r"(dst), "l"(map), "r"(x), "r"(y), "r"(mbar), "l"(policy) : "memory");
-}
 __device__ __forceinline__ u32 lop3_xor(u32 a, u32 b, u32 c) {
     u32 r;
     asm volatile("lop3.b32 %0, %1, %2, %3, 0x96;" : "=r"(r) : "r"(a), "r"(b), "r"(c));
     return r;
 }
-__device__ __forceinline__ u32 g16_fold4_lop3(const int (&acc)[4][12][4]) {
-    u32 p[4] = {0, 0, 0, 0};
-#pragma unroll
-    for (int g = 0; g < 48; g += 4) {
-#pragma unroll
-        for (int c = 0; c < 4; c++) {
-            p[c] = lop3_xor(p[c], (u32)acc[(g + c) / 12][(g + c) % 12][0], (u32)acc[(g + c) / 12][(g + c) % 12][1]);
-        }
-#pragma unroll
-        for (int c = 0; c < 4; c++) {
-            p[c] = lop3_xor(p[c], (u32)acc[(g + c) / 12][(g + c) % 12][2], (u32)acc[(g + c) / 12][(g + c) % 12][3]);
-        }
-    }
-    return lop3_xor(p[0], p[1], p[2]) ^ p[3];
+__device__ __forceinline__ void g16_fold_pj(int pj, const int (&acc)[4][12][4],
+                                            u32 &p0, u32 &p1, u32 &p2, u32 &p3) {
+    p0 = lop3_xor(p0, (u32)acc[0][2 * pj][0],     (u32)acc[0][2 * pj][1]);
+    p1 = lop3_xor(p1, (u32)acc[1][2 * pj][0],     (u32)acc[1][2 * pj][1]);
+    p2 = lop3_xor(p2, (u32)acc[2][2 * pj][0],     (u32)acc[2][2 * pj][1]);
+    p3 = lop3_xor(p3, (u32)acc[3][2 * pj][0],     (u32)acc[3][2 * pj][1]);
+    p0 = lop3_xor(p0, (u32)acc[0][2 * pj][2],     (u32)acc[0][2 * pj][3]);
+    p1 = lop3_xor(p1, (u32)acc[1][2 * pj][2],     (u32)acc[1][2 * pj][3]);
+    p2 = lop3_xor(p2, (u32)acc[2][2 * pj][2],     (u32)acc[2][2 * pj][3]);
+    p3 = lop3_xor(p3, (u32)acc[3][2 * pj][2],     (u32)acc[3][2 * pj][3]);
+    p0 = lop3_xor(p0, (u32)acc[0][2 * pj + 1][0], (u32)acc[0][2 * pj + 1][1]);
+    p1 = lop3_xor(p1, (u32)acc[1][2 * pj + 1][0], (u32)acc[1][2 * pj + 1][1]);
+    p2 = lop3_xor(p2, (u32)acc[2][2 * pj + 1][0], (u32)acc[2][2 * pj + 1][1]);
+    p3 = lop3_xor(p3, (u32)acc[3][2 * pj + 1][0], (u32)acc[3][2 * pj + 1][1]);
+    p0 = lop3_xor(p0, (u32)acc[0][2 * pj + 1][2], (u32)acc[0][2 * pj + 1][3]);
+    p1 = lop3_xor(p1, (u32)acc[1][2 * pj + 1][2], (u32)acc[1][2 * pj + 1][3]);
+    p2 = lop3_xor(p2, (u32)acc[2][2 * pj + 1][2], (u32)acc[2][2 * pj + 1][3]);
+    p3 = lop3_xor(p3, (u32)acc[3][2 * pj + 1][2], (u32)acc[3][2 * pj + 1][3]);
 }
-__device__ __forceinline__ void g16_slice_db(int (&acc)[4][12][4], u32 aAddr, u32 bAddr) {
+template <bool DO_FOLD>
+__device__ __forceinline__ u32 g16_stage_bk64(int (&acc)[4][12][4], u32 st_base,
+                                              u32 offA0, u32 offA1, u32 offB0, u32 offB1,
+                                              u32 empty_mbar, u32 lane) {
     u32 af[4][4], bf[2][4];
+    const u32 a0 = st_base + offA0;
+    const u32 b0 = st_base + offB0;
+    const u32 a1 = st_base + offA1;
+    const u32 b1 = st_base + offB1;
+
 #pragma unroll
-    for (int mi = 0; mi < 4; mi++) ldmatrix_x4(aAddr + mi * 1024, af[mi][0], af[mi][1], af[mi][2], af[mi][3]);
-    ldmatrix_x4(bAddr, bf[0][0], bf[0][1], bf[0][2], bf[0][3]);
+    for (int mi = 0; mi < 4; mi++) ldmatrix_x4(a0 + mi * 1024, af[mi][0], af[mi][1], af[mi][2], af[mi][3]);
+    ldmatrix_x4(b0, bf[0][0], bf[0][1], bf[0][2], bf[0][3]);
+
 #pragma unroll
     for (int nj = 0; nj < 6; nj++) {
+        const int cur = nj & 1;
+        const int nxt = cur ^ 1;
+        // Prefetch Slice-1 nj=0 during Slice-0 nj=5 so Slice 1 starts with 0 LDSM->IMMA stall.
         if (nj + 1 < 6) {
-            ldmatrix_x4(bAddr + (nj + 1) * 1024, bf[(nj + 1) & 1][0], bf[(nj + 1) & 1][1],
-                        bf[(nj + 1) & 1][2], bf[(nj + 1) & 1][3]);
+            ldmatrix_x4(b0 + (nj + 1) * 1024, bf[nxt][0], bf[nxt][1], bf[nxt][2], bf[nxt][3]);
+        } else {
+            ldmatrix_x4(b1, bf[nxt][0], bf[nxt][1], bf[nxt][2], bf[nxt][3]);
         }
-        const int c = nj & 1;
 #pragma unroll
         for (int mi = 0; mi < 4; mi++) {
-            mma_s8_m16n8k32(acc[mi][2 * nj],     af[mi], bf[c][0], bf[c][1]);
-            mma_s8_m16n8k32(acc[mi][2 * nj + 1], af[mi], bf[c][2], bf[c][3]);
+            mma_s8_m16n8k32(acc[mi][2 * nj],     af[mi], bf[cur][0], bf[cur][1]);
+            mma_s8_m16n8k32(acc[mi][2 * nj + 1], af[mi], bf[cur][2], bf[cur][3]);
         }
     }
+
+#pragma unroll
+    for (int mi = 0; mi < 4; mi++) ldmatrix_x4(a1 + mi * 1024, af[mi][0], af[mi][1], af[mi][2], af[mi][3]);
+
+    u32 p0 = 0, p1 = 0, p2 = 0, p3 = 0;
+#pragma unroll
+    for (int nj = 0; nj < 6; nj++) {
+        const int cur = nj & 1;
+        const int nxt = cur ^ 1;
+        if (nj + 1 < 6) {
+            ldmatrix_x4(b1 + (nj + 1) * 1024, bf[nxt][0], bf[nxt][1], bf[nxt][2], bf[nxt][3]);
+        }
+#pragma unroll
+        for (int mi = 0; mi < 4; mi++) {
+            mma_s8_m16n8k32(acc[mi][2 * nj],     af[mi], bf[cur][0], bf[cur][1]);
+            mma_s8_m16n8k32(acc[mi][2 * nj + 1], af[mi], bf[cur][2], bf[cur][3]);
+        }
+        if (nj == 5) {
+            // Tie mbar_arrive to final ldmatrix completion (bf[1][0]) so producer starts +512 cycles early.
+            u32 dep;
+            asm volatile("xor.b32 %0, %1, %1;" : "=r"(dep) : "r"(bf[1][0]) : "memory");
+            __syncwarp();
+            if (lane == 0) mbar_arrive(empty_mbar + dep);
+        }
+        if constexpr (DO_FOLD) {
+            if (nj > 0) g16_fold_pj(nj - 1, acc, p0, p1, p2, p3);
+        }
+    }
+    if constexpr (DO_FOLD) {
+        g16_fold_pj(5, acc, p0, p1, p2, p3);
+        return lop3_xor(p0, p1, p2) ^ p3;
+    }
+    return 0u;
 }
 #endif
 
@@ -455,15 +503,17 @@ k_pearl_gemm16_hop(const __grid_constant__ TmaDesc tmA, const __grid_constant__ 
                    u32 *__restrict__ cand_count, DevCandidate *__restrict__ cands,
                    const int *__restrict__ d_abort) {
 #if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 900)
-    constexpr int KT = GEMM_K / 64;
+    constexpr int K_PAIRS = GEMM_K / 128;
     (void)ws;
 
     extern __shared__ __align__(128) i8 smem_raw[];
     const u32 base       = smem_u32(smem_raw);
-    const u32 full       = base + G16_STAGES * G15_STAGE_BYTES;
-    const u32 empty      = full + 8 * G16_STAGES;
-    const u32 tile_ready = empty + 8 * G16_STAGES;
-    const u32 tile_free  = tile_ready + 16;
+    const u32 full0      = base + G16_STAGES * G15_STAGE_BYTES;
+    const u32 full1      = full0 + 8;
+    const u32 empty0     = full0 + 16;
+    const u32 empty1     = full0 + 24;
+    const u32 tile_ready = full0 + 32;
+    const u32 tile_free  = full0 + 48;
     volatile u32 *s_tile_q = reinterpret_cast<volatile u32 *>(smem_raw + G16_STAGES * G15_STAGE_BYTES + 128);
     u32 *s_tr              = reinterpret_cast<u32 *>(smem_raw + G16_STAGES * G15_STAGE_BYTES + 256);
 
@@ -471,16 +521,14 @@ k_pearl_gemm16_hop(const __grid_constant__ TmaDesc tmA, const __grid_constant__ 
     const u32 mt = M / G15_BM, total = mt * (N / G15_BN);
 
     if (tid == 0) {
-#pragma unroll
-        for (int s = 0; s < G16_STAGES; s++) {
-            mbar_init(full + 8 * s, 1);
-            mbar_init(empty + 8 * s, 8);
-        }
-#pragma unroll
-        for (int t = 0; t < 2; t++) {
-            mbar_init(tile_ready + 8 * t, 1);
-            mbar_init(tile_free + 8 * t, 8);
-        }
+        mbar_init(full0, 1);
+        mbar_init(full1, 1);
+        mbar_init(empty0, 8);
+        mbar_init(empty1, 8);
+        mbar_init(tile_ready, 1);
+        mbar_init(tile_ready + 8, 1);
+        mbar_init(tile_free, 8);
+        mbar_init(tile_free + 8, 8);
         asm volatile("fence.mbarrier_init.release.cluster;\n" ::: "memory");
     }
     __syncthreads();
@@ -490,32 +538,37 @@ k_pearl_gemm16_hop(const __grid_constant__ TmaDesc tmA, const __grid_constant__ 
         wg_reg_dealloc<24>();
         if (warp != 8 || lane != 0) return;
 
-        const u64 evict_pol = make_evict_first_policy();
         const bool stop0 = (__ldcg(cand_count + 3) != 0u) || (d_abort && __ldcg(d_abort));
         u32 cur = (!stop0 && blockIdx.x < total) ? blockIdx.x : G16_END;
-        u32 g = 0;
+        u32 phase = 0;
+        bool started = false;
         u32 tslot = 0;
 
         while (true) {
             if (tslot >= 2u) {
-                mbar_wait_hw(tile_free + 8 * (tslot & 1u), ((tslot >> 1) - 1u) & 1u);
+                mbar_wait_fast<40>(tile_free + 8 * (tslot & 1u), ((tslot >> 1) - 1u) & 1u);
             }
             s_tile_q[tslot & 1u] = cur;
             mbar_arrive(tile_ready + 8 * (tslot & 1u));
             tslot++;
             if (cur == G16_END) break;
 
-            const u32 r_tile = (cur % mt) * G15_BM;
-            const u32 c_tile = (cur / mt) * G15_BN;
-            for (int kt = 0; kt < KT; kt++, g++) {
-                const u32 s = g % G16_STAGES;
-                if (g >= G16_STAGES) {
-                    mbar_wait_hw(empty + 8 * s, (g / G16_STAGES - 1u) & 1u);
-                }
-                const u32 dst = base + s * G15_STAGE_BYTES;
-                mbar_expect_tx(full + 8 * s, G15_STAGE_BYTES);
-                tma_load_2d_cta(dst, &tmA, kt * 64, r_tile, full + 8 * s);
-                tma_load_2d_cta_evict(dst + G15_A_BYTES, &tmB, kt * 64, c_tile, full + 8 * s, evict_pol);
+            const int r_tile = static_cast<int>((cur % mt) * G15_BM);
+            const int c_tile = static_cast<int>((cur / mt) * G15_BN);
+#pragma unroll 1
+            for (int kp = 0; kp < K_PAIRS; kp++) {
+                if (started) mbar_wait_fast<40>(empty0, phase);
+                mbar_expect_tx(full0, G15_STAGE_BYTES);
+                tma_load_2d_cta(base, &tmA, kp * 128, r_tile, full0);
+                tma_load_2d_cta(base + G15_A_BYTES, &tmB, kp * 128, c_tile, full0);
+
+                if (started) mbar_wait_fast<40>(empty1, phase);
+                mbar_expect_tx(full1, G15_STAGE_BYTES);
+                tma_load_2d_cta(base + G15_STAGE_BYTES, &tmA, kp * 128 + 64, r_tile, full1);
+                tma_load_2d_cta(base + G15_STAGE_BYTES + G15_A_BYTES, &tmB, kp * 128 + 64, c_tile, full1);
+
+                if (started) phase ^= 1u;
+                started = true;
             }
 
             if (d_abort && __ldcg(d_abort)) {
@@ -540,13 +593,12 @@ k_pearl_gemm16_hop(const __grid_constant__ TmaDesc tmA, const __grid_constant__ 
         const u32 offB1 = G15_A_BYTES + g7_swz(wn * 96 + b_row, 2 + b_chunk);
 
         int acc[4][12][4];
-        u32 tr_reg[4];
-        u32 g = 0;
+        u32 phase = 0;
         u32 tslot = 0;
         u32 ntiles = 0;
 
         while (true) {
-            mbar_wait_hw(tile_ready + 8 * (tslot & 1u), (tslot >> 1) & 1u);
+            mbar_wait_fast<0>(tile_ready + 8 * (tslot & 1u), (tslot >> 1) & 1u);
             const u32 cur = s_tile_q[tslot & 1u];
             __syncwarp();
             if (lane == 0) mbar_arrive(tile_free + 8 * (tslot & 1u));
@@ -559,40 +611,24 @@ k_pearl_gemm16_hop(const __grid_constant__ TmaDesc tmA, const __grid_constant__ 
                 for (int jj = 0; jj < 12; jj++)
 #pragma unroll
                     for (int q = 0; q < 4; q++) acc[i][jj][q] = 0;
-#pragma unroll
-            for (int q = 0; q < 4; q++) tr_reg[q] = 0;
 
-            for (int kt = 0; kt < KT; kt++, g++) {
-                const u32 s = g % G16_STAGES;
-                mbar_wait_hw(full + 8 * s, (g / G16_STAGES) & 1u);
-                const u32 st = base + s * G15_STAGE_BYTES;
-                g16_slice_db(acc, st + offA0, st + offB0);
-                g16_slice_db(acc, st + offA1, st + offB1);
-                __syncwarp();
-                if (lane == 0) mbar_arrive(empty + 8 * s);
-                if (kt & 1) {
-                    const u32 word = g16_fold4_lop3(acc);
-                    const int c = kt >> 1;
-                    const int sl = c & 15;
-                    if (sl < G16_TR_SMEM_WORDS) {
-                        u32 *sp = s_tr + sl * 256 + tid;
-                        const u32 prev = (c < 16) ? 0u : *sp;
-                        *sp = (c < 16) ? word : (__funnelshift_l(prev, prev, 13) ^ word);
-                    } else {
-                        const u32 nw = (c < 16) ? word : (__funnelshift_l(tr_reg[0], tr_reg[0], 13) ^ word);
-                        tr_reg[0] = tr_reg[1];
-                        tr_reg[1] = tr_reg[2];
-                        tr_reg[2] = tr_reg[3];
-                        tr_reg[3] = nw;
-                    }
-                }
+#pragma unroll 1
+            for (int kp = 0; kp < K_PAIRS; kp++) {
+                mbar_wait_fast<0>(full0, phase);
+                g16_stage_bk64<false>(acc, base, offA0, offA1, offB0, offB1, empty0, lane);
+
+                mbar_wait_fast<0>(full1, phase);
+                const u32 word = g16_stage_bk64<true>(acc, base + G15_STAGE_BYTES, offA0, offA1, offB0, offB1, empty1, lane);
+                phase ^= 1u;
+
+                u32 *sp = s_tr + ((kp & 15) * 256 + tid);
+                const u32 prev = (kp < 16) ? 0u : *sp;
+                *sp = (kp < 16) ? word : (__funnelshift_l(prev, prev, 13) ^ word);
             }
 
             u32 m[16];
 #pragma unroll
-            for (int i = 0; i < G16_TR_SMEM_WORDS; i++) m[i] = s_tr[i * 256 + tid];
-#pragma unroll
-            for (int i = 0; i < 4; i++) m[G16_TR_SMEM_WORDS + i] = tr_reg[i];
+            for (int i = 0; i < 16; i++) m[i] = s_tr[i * 256 + tid];
 
             const u32 row = (cur % mt) * G15_BM + wm * 64 + (lane >> 2);
             const u32 col = (cur / mt) * G15_BN + wn * 96 + 2 * (lane & 3);
@@ -1063,7 +1099,7 @@ struct PearlGpu::Impl {
     u32 *h_job_small = nullptr;
 
     static constexpr size_t G16_SMEM_BYTES =
-        G16_STAGES * (G15_BM + G15_BN) * 64 + 256 + G16_TR_SMEM_WORDS * 256 * sizeof(u32);
+        G16_STAGES * (G15_BM + G15_BN) * 64 + 256 + 16 * 256 * sizeof(u32);
     static_assert(G16_SMEM_BYTES <= 101376, "sm_120a dynamic smem limit exceeded");
 };
 
@@ -1170,7 +1206,7 @@ PearlGpu::PearlGpu(int device_id, const GpuProfile &prof, bool blocking_sync, bo
         impl_->tmA[1] = make_tma_2d(impl_->d_a_prime[1], search_m(), prof_.k, G15_BM, 64,
                                     CU_TENSOR_MAP_SWIZZLE_64B, CU_TENSOR_MAP_L2_PROMOTION_L2_256B);
         impl_->tmB    = make_tma_2d(impl_->d_b_prime, prof_.n, prof_.k, G15_BN, 64,
-                                    CU_TENSOR_MAP_SWIZZLE_64B, CU_TENSOR_MAP_L2_PROMOTION_NONE);
+                                    CU_TENSOR_MAP_SWIZZLE_64B, CU_TENSOR_MAP_L2_PROMOTION_L2_128B);
         impl_->has_tma = true;
     }
 
@@ -1533,6 +1569,8 @@ PendingAttempt PearlGpu::launch_pipelined(uint64_t nonce, const U256 &bound) {
     }
 
     cuda_check(cudaGetLastError(), "gemm kernel launch");
+    cuda_check(cudaMemcpyAsync(slot.h_small + 24, slot.d_small + 24, 4 * sizeof(u32),
+                               cudaMemcpyDeviceToHost, impl_->compute_stream), "read counters");
     cuda_check(cudaEventRecord(slot.done, impl_->compute_stream), "cudaEventRecord(done)");
     slot.busy = true;
 
@@ -1576,8 +1614,6 @@ AttemptResult PearlGpu::collect_pipelined(const PendingAttempt &p) {
     impl_->last_collect_at = done_t;
     impl_->has_last_collect = true;
 
-    cuda_check(cudaMemcpy(slot.h_small + 24, slot.d_small + 24, 4 * sizeof(u32), cudaMemcpyDeviceToHost),
-               "read counters");
     u32 *counters = slot.h_small + 24;
 
     AttemptResult res;
@@ -1597,8 +1633,9 @@ AttemptResult PearlGpu::collect_pipelined(const PendingAttempt &p) {
     u32 n_cands = std::min<u32>(counters[0], MAX_CANDIDATES);
     res.overflow = (counters[0] > MAX_CANDIDATES) ? (counters[0] - MAX_CANDIDATES) : 0;
     if (n_cands > 0) {
-        cuda_check(cudaMemcpy(slot.h_cands, slot.d_cands, n_cands * sizeof(DevCandidate), cudaMemcpyDeviceToHost),
-                   "read candidates");
+        cuda_check(cudaMemcpyAsync(slot.h_cands, slot.d_cands, n_cands * sizeof(DevCandidate),
+                                   cudaMemcpyDeviceToHost, impl_->prep_stream), "read candidates");
+        cuda_check(cudaStreamSynchronize(impl_->prep_stream), "sync candidates");
         res.candidates.reserve(n_cands);
         for (u32 i = 0; i < n_cands; i++) {
             GpuCandidate c{};
