@@ -1,0 +1,36 @@
+{
+    "schema":  "pqminer.release.v1",
+    "tag":  "v3.1.0-p5",
+    "title":  "PQminer Open-Source Suite v3.1.0-p5 (NEB v1.1.0 + PQHop + 37-GPU ProfitGuard + AutoUpdater)",
+    "code_commit":  "bc48749dbf6ea9fa30dee8d2ce6416d47234200f66fd69d764f35048617030fc",
+    "published_at":  "2026-12-09T11:13:01Z",
+    "fork_height":  30420,
+    "default_elec_usd_kwh":  0,
+    "gpu_profiles_count":  37,
+    "benchmarks":  {
+                       "neb_v110_5070ti_mh":  218.2,
+                       "neb_v110_2080ti_mh":  79.05,
+                       "peakminer_v2225_v110_5070ti_net_mh":  165.34,
+                       "pqhop_5070ti_th":  191.92,
+                       "pqhop_hop_avg_us":  40
+                   },
+    "auto_update_cmd":  "curl -fsSL https://raw.githubusercontent.com/nhatanh6900/PQminer/main/scripts/auto_update.sh | bash -s -- --apply --restart",
+    "assets":  {
+                   "linux_x64":  {
+                                     "name":  "PQminer-Release-v3.1.0-p5-Linux-x64.tar.gz",
+                                     "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v3.1.0-p5/PQminer-Release-v3.1.0-p5-Linux-x64.tar.gz",
+                                     "sha256":  "eaca98a49aedf5ddfebd613dac14b2a63ed96ef823a7039f9ba33fcaa1dae682",
+                                     "size":  4247441
+                                 },
+                   "source":  {
+                                  "name":  "PQminer-Release-v3.1.0-p5-Source.tar.gz",
+                                  "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v3.1.0-p5/PQminer-Release-v3.1.0-p5-Source.tar.gz",
+                                  "sha256":  "b9c0dfb83d250b9ce796536f138039ba0cd0d95193ca6fc2eaf68ea676702982",
+                                  "size":  273861
+                              },
+                   "sha256sums":  {
+                                      "name":  "SHA256SUMS.txt",
+                                      "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v3.1.0-p5/SHA256SUMS.txt"
+                                  }
+               }
+}
