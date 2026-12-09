@@ -1824,7 +1824,7 @@ static int run_combined_bench(const char *dataset_path, const char *models_json_
     comb_set_job(eng, hdr, hard_tgt);
     comb_set_abort(eng, 0u);
 
-    const uint32_t b_sizes[12] = { 1048576u, 33554432u, 134217728u, 134217728u, 33554432u, 33554432u, 67108864u, 33554432u, 134217728u, 67108864u, 67108864u, 134217728u };
+    const uint32_t b_sizes[12] = { 1048576u, 33554432u, 134217728u, 134217728u, 33554432u, 33554432u, 268435456u, 33554432u, 268435456u, 67108864u, 67108864u, 134217728u };
     printf("\n=== RTX GPU COMBINED-TICKET BENCHMARK (Mainnet Live Models M0=%u M1=%u) ===\n", M0, M1);
     for (int i = 0; i < 12; ++i) {
         std::vector<uint32_t> hits;
@@ -2321,11 +2321,11 @@ int main(int argc, char **argv) {
                 case COMB_HYBRID_K3_K2: batch = 33554432u; break;
                 case COMB_HYBRID_K4_K1: batch = 33554432u; break;
                 case COMB_LUT_K2_K2:    batch = 33554432u; break;
-                case COMB_LUT_K2_K3:    batch = 134217728u; break;
+                case COMB_LUT_K2_K3:    batch = 268435456u; break;
                 case COMB_HYBRID_K3_K3: batch = 67108864u; break;
                 case COMB_HYBRID_K4_K3: batch = 67108864u; break;
                 case COMB_IE3_M0_LUT3:  batch = 134217728u; break;
-                case COMB_LUT_K1_K1:    batch = 67108864u; break;
+                case COMB_LUT_K1_K1:    batch = 268435456u; break;
                 default:                batch = 33554432u; break;
             }
         }

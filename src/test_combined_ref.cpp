@@ -399,8 +399,9 @@ int main(int argc, char **argv) {
                 got_k0_3, got_k0_3dup, got_k0_3m0);
     }
 
-    // Probe IE2_K3 with m3_max=32 (unfiltered) so EVERY k0=3 edge case (normal, a==b!=c, m_all3==0, high-overlap) is tested!
+    // Probe IE2_K3 with m3_max=32 and HYBRID_K3_K3/K4_K3 with ov=(32,32) (unfiltered) so EVERY edge case is tested!
     comb_set_ie2_m3_max(eng, 32);
+    comb_set_hybrid_ov_limits(eng, 32, 32);
     for (uint32_t n : probe_honest) if (!probe_exact_gpu(eng, COMB_HONEST,       wh[0], wh[1], hdr, n)) return 3;
     for (uint32_t n : probe_h42)    if (!probe_exact_gpu(eng, COMB_HYBRID_K4_K2, wh[0], wh[1], hdr, n)) return 3;
     for (uint32_t n : probe_cross)  if (!probe_exact_gpu(eng, COMB_CROSS_L,      wh[0], wh[1], hdr, n)) return 3;
@@ -415,6 +416,7 @@ int main(int argc, char **argv) {
     for (uint32_t n : probe_l11)    if (!probe_exact_gpu(eng, COMB_LUT_K1_K1,    wh[0], wh[1], hdr, n)) return 3;
     for (uint32_t n : probe_s1)     if (!probe_exact_gpu(eng, COMB_SINGLE_SLOT1, wh[0], wh[1], hdr, n)) return 3;
     comb_set_ie2_m3_max(eng, -1); // restore auto
+    comb_set_hybrid_ov_limits(eng, -1, -1);
     // Also test nonce near 0xFFFFFFFF wraparound!
     if (!probe_exact_gpu(eng, COMB_HONEST, wh[0], wh[1], hdr, 0xFFFFFFFEu)) return 3;
     if (!probe_exact_gpu(eng, COMB_HONEST, wh[0], wh[1], hdr, 0xFFFFFFFFu)) return 3;
@@ -450,6 +452,16 @@ int main(int argc, char **argv) {
         }
         comb_set_ie2_m3_max(eng, -1);
         printf("[TEST4B] Order-2 IE m3_max filter sweep (0, 2, 5, 32) monotonic + 100%% BIT-EXACT -> PASS!\n");
+    }
+    {
+        comb_set_hybrid_ov_limits(eng, 32, 32);
+        if (!comb_verify_strategy_parity(eng, COMB_HYBRID_K3_K3, hdr, 1600000u, 32768u, nullptr, nullptr)) return 4;
+        if (!comb_verify_strategy_parity(eng, COMB_HYBRID_K4_K3, hdr, 1700000u, 32768u, nullptr, nullptr)) return 4;
+        comb_set_hybrid_ov_limits(eng, 8, 8);
+        if (!comb_verify_strategy_parity(eng, COMB_HYBRID_K3_K3, hdr, 1600000u, 32768u, nullptr, nullptr)) return 4;
+        if (!comb_verify_strategy_parity(eng, COMB_HYBRID_K4_K3, hdr, 1700000u, 32768u, nullptr, nullptr)) return 4;
+        comb_set_hybrid_ov_limits(eng, -1, -1);
+        printf("[TEST4C] Phase 14B Hybrid m_ov filter (-1 auto & (32,32) & (8,8)) -> 100%% BIT-EXACT PASS!\n");
     }
 
     // Test 7: Race-free model history verification after Slot 0 model is overwritten by a new block!
@@ -632,29 +644,33 @@ int main(int argc, char **argv) {
         comb_set_job(eng, hdr, hard_tgt);
         comb_set_abort(eng, 0u);
 
-        struct BenchItem { const char *label; CombinedStrategy st; int m3_override; uint32_t batch; };
+        struct BenchItem { const char *label; CombinedStrategy st; int m3_override; int ov3_override; int ov4_override; uint32_t batch; };
         const BenchItem items[] = {
-            { "honest",      COMB_HONEST,       -1,  1048576u },
-            { "hybrid41",    COMB_HYBRID_K4_K1, -1, 33554432u },
-            { "hybrid42",    COMB_HYBRID_K4_K2, -1, 134217728u },
-            { "cross_l",     COMB_CROSS_L,      -1, 134217728u },
-            { "hybrid24",    COMB_HYBRID_K2_K4, -1, 33554432u },
-            { "ie2_k3(auto)",COMB_IE2_K3,       -1, 33554432u },
-            { "ie2_k3(m=0)", COMB_IE2_K3,        0, 33554432u },
-            { "ie2_k3(m=2)", COMB_IE2_K3,        2, 33554432u },
-            { "ie2_k3(m=5)", COMB_IE2_K3,        5, 33554432u },
-            { "ie2_k3(all)", COMB_IE2_K3,       32, 33554432u },
-            { "lut22",       COMB_LUT_K2_K2,    -1, 33554432u },
-            { "lut23",       COMB_LUT_K2_K3,    -1, 134217728u },
-            { "hybrid33",    COMB_HYBRID_K3_K3, -1, 67108864u },
-            { "hybrid43",    COMB_HYBRID_K4_K3, -1, 67108864u },
-            { "ie3_lut3",    COMB_IE3_M0_LUT3,  -1, 134217728u },
-            { "lut11",       COMB_LUT_K1_K1,    -1, 67108864u },
+            { "honest",         COMB_HONEST,       -1, -1, -1,  1048576u },
+            { "hybrid41",       COMB_HYBRID_K4_K1, -1, -1, -1, 33554432u },
+            { "hybrid42",       COMB_HYBRID_K4_K2, -1, -1, -1, 134217728u },
+            { "cross_l",        COMB_CROSS_L,      -1, -1, -1, 134217728u },
+            { "hybrid24",       COMB_HYBRID_K2_K4, -1, -1, -1, 33554432u },
+            { "ie2_k3(auto)",   COMB_IE2_K3,       -1, -1, -1, 33554432u },
+            { "ie2_k3(m=0)",    COMB_IE2_K3,        0, -1, -1, 33554432u },
+            { "ie2_k3(m=2)",    COMB_IE2_K3,        2, -1, -1, 33554432u },
+            { "ie2_k3(m=5)",    COMB_IE2_K3,        5, -1, -1, 33554432u },
+            { "ie2_k3(all)",    COMB_IE2_K3,       32, -1, -1, 33554432u },
+            { "lut22",          COMB_LUT_K2_K2,    -1, -1, -1, 33554432u },
+            { "lut23",          COMB_LUT_K2_K3,    -1, -1, -1, 268435456u },
+            { "hybrid33",       COMB_HYBRID_K3_K3, -1, -1, -1, 67108864u },
+            { "hybrid43",       COMB_HYBRID_K4_K3, -1, -1, -1, 67108864u },
+            { "hybrid43(all)",  COMB_HYBRID_K4_K3, -1, 32, 32, 67108864u },
+            { "ie3_lut3",       COMB_IE3_M0_LUT3,  -1, -1, -1, 134217728u },
+            { "lut11",          COMB_LUT_K1_K1,    -1, -1, -1, 268435456u },
         };
-        printf("\n=== GPU BENCHMARK (--bench, M0=%u M1=%u, auto_m3=%d, auto_strat=%s) ===\n",
-               M0, M1, comb_resolve_ie2_m3_max(eng), comb_strategy_name(comb_resolve_strategy(eng, COMB_AUTO)));
+        int ov3 = 32, ov4 = 32;
+        comb_resolve_hybrid_ov_limits(eng, COMB_HYBRID_K4_K3, &ov3, &ov4);
+        printf("\n=== GPU BENCHMARK (--bench, M0=%u M1=%u, auto_m3=%d, auto_ov=(%d,%d), auto_strat=%s) ===\n",
+               M0, M1, comb_resolve_ie2_m3_max(eng), ov3, ov4, comb_strategy_name(comb_resolve_strategy(eng, COMB_AUTO)));
         for (const auto &it : items) {
             comb_set_ie2_m3_max(eng, it.m3_override);
+            comb_set_hybrid_ov_limits(eng, it.ov3_override, it.ov4_override);
             std::vector<uint32_t> hits;
             uint64_t ev = 0;
             comb_mine_batch(eng, it.st, 0u, it.batch / 4u, hits, &ev);
@@ -670,7 +686,7 @@ int main(int argc, char **argv) {
                 tot_eval += e1;
                 sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
             } while (sec < 2.5);
-            printf("  %-13s | raw_scan=%8.2f MH/s | keep=%6.3f%% | EFFECTIVE=%8.3f MH/s (eval=%llu in %.2fs)\n",
+            printf("  %-15s | raw_scan=%8.2f MH/s | keep=%6.3f%% | EFFECTIVE=%8.3f MH/s (eval=%llu in %.2fs)\n",
                    it.label, (double)tot_scan / sec / 1e6,
                    100.0 * (double)tot_eval / (double)tot_scan,
                    (double)tot_eval / sec / 1e6,
@@ -678,6 +694,7 @@ int main(int argc, char **argv) {
             fflush(stdout);
         }
         comb_set_ie2_m3_max(eng, -1);
+        comb_set_hybrid_ov_limits(eng, -1, -1);
     }
 
     if (eng) comb_destroy(eng);

@@ -136,7 +136,7 @@ struct CombS1Params {
     const uint32_t     *d_triple1;
     const CombS1Queues *d_qs[2];
     uint32_t           *d_hits[2];
-    uint32_t            N0, N1, M0, M1, R1, m3_max, max_hits;
+    uint32_t            N0, N1, M0, M1, R1, m3_max, m3_ov_max, m4_ov_max, max_hits;
 };
 __constant__ CombS1Params c_s1;
 
@@ -168,6 +168,10 @@ __device__ __forceinline__ uint32_t c_add_s1_fma(uint32_t a, uint32_t b, uint32_
 #else
     return c_add_imad(a, b, one);
 #endif
+}
+
+__device__ __forceinline__ uint32_t c_add_s1_c_fma(uint32_t a, uint32_t b, uint32_t one) {
+    return c_add_imad(a, b, one);
 }
 
 __device__ __forceinline__ uint32_t c_add_b3_late(uint32_t a, uint32_t b, uint32_t one) {
@@ -242,28 +246,28 @@ __device__ __forceinline__ void c_g3_zy_fma(uint32_t &a, uint32_t &b, uint32_t &
 }
 
 __device__ __forceinline__ void c_g3_s1_fma(uint32_t &a, uint32_t &b, uint32_t &c, uint32_t &d, uint32_t mx, uint32_t my, uint32_t one) {
-    a = a + b + mx;             d = c_rotr16(d ^ a);
-    c = c_add_s1_fma(c,d,one);  b = c_rotr12(b ^ c);
-    a = a + b + my;             d = c_rotr8(d ^ a);
-    c = c_add_s1_fma(c,d,one);  b = c_rotr7(b ^ c);
+    a = a + b + mx;               d = c_rotr16(d ^ a);
+    c = c_add_s1_c_fma(c,d,one);  b = c_rotr12(b ^ c);
+    a = a + b + my;               d = c_rotr8(d ^ a);
+    c = c_add_s1_c_fma(c,d,one);  b = c_rotr7(b ^ c);
 }
 __device__ __forceinline__ void c_g3_z0_s1_fma(uint32_t &a, uint32_t &b, uint32_t &c, uint32_t &d, uint32_t one) {
-    a = c_add_s1_fma(a,b,one);  d = c_rotr16(d ^ a);
-    c = c_add_s1_fma(c,d,one);  b = c_rotr12(b ^ c);
-    a = c_add_s1_fma(a,b,one);  d = c_rotr8(d ^ a);
-    c = c_add_s1_fma(c,d,one);  b = c_rotr7(b ^ c);
+    a = c_add_s1_fma(a,b,one);    d = c_rotr16(d ^ a);
+    c = c_add_s1_c_fma(c,d,one);  b = c_rotr12(b ^ c);
+    a = c_add_s1_fma(a,b,one);    d = c_rotr8(d ^ a);
+    c = c_add_s1_c_fma(c,d,one);  b = c_rotr7(b ^ c);
 }
 __device__ __forceinline__ void c_g3_zx_s1_fma(uint32_t &a, uint32_t &b, uint32_t &c, uint32_t &d, uint32_t my, uint32_t one) {
-    a = c_add_s1_fma(a,b,one);  d = c_rotr16(d ^ a);
-    c = c_add_s1_fma(c,d,one);  b = c_rotr12(b ^ c);
-    a = a + b + my;             d = c_rotr8(d ^ a);
-    c = c_add_s1_fma(c,d,one);  b = c_rotr7(b ^ c);
+    a = c_add_s1_fma(a,b,one);    d = c_rotr16(d ^ a);
+    c = c_add_s1_c_fma(c,d,one);  b = c_rotr12(b ^ c);
+    a = a + b + my;               d = c_rotr8(d ^ a);
+    c = c_add_s1_c_fma(c,d,one);  b = c_rotr7(b ^ c);
 }
 __device__ __forceinline__ void c_g3_zy_s1_fma(uint32_t &a, uint32_t &b, uint32_t &c, uint32_t &d, uint32_t mx, uint32_t one) {
-    a = a + b + mx;             d = c_rotr16(d ^ a);
-    c = c_add_s1_fma(c,d,one);  b = c_rotr12(b ^ c);
-    a = c_add_s1_fma(a,b,one);  d = c_rotr8(d ^ a);
-    c = c_add_s1_fma(c,d,one);  b = c_rotr7(b ^ c);
+    a = a + b + mx;               d = c_rotr16(d ^ a);
+    c = c_add_s1_c_fma(c,d,one);  b = c_rotr12(b ^ c);
+    a = c_add_s1_fma(a,b,one);    d = c_rotr8(d ^ a);
+    c = c_add_s1_c_fma(c,d,one);  b = c_rotr7(b ^ c);
 }
 
 __device__ __forceinline__ void c_b3_header_key_s1(const CombB3HeaderPre &pre, uint32_t nonce, uint32_t key[8], uint32_t one) {
@@ -271,7 +275,7 @@ __device__ __forceinline__ void c_b3_header_key_s1(const CombB3HeaderPre &pre, u
     uint32_t v0=pre.v0_r0, v4=pre.v4_r0, v6=pre.v6_r0, v8=pre.v8_r0, v12=pre.v12_r0;
     uint32_t v1  = c_add_s1_fma(pre.v1_half_sum, m3, one);
     uint32_t v13 = c_rotr8(pre.v13_half ^ v1);
-    uint32_t v9  = c_add_s1_fma(pre.v9_half, v13, one);
+    uint32_t v9  = c_add_s1_c_fma(pre.v9_half, v13, one);
     uint32_t v5  = c_rotr7(pre.v5_half ^ v9);
     uint32_t v7=pre.v7_r0, v10=pre.v10_r0, v11=pre.v11_r0, v15=pre.v15_r0;
 
@@ -279,14 +283,14 @@ __device__ __forceinline__ void c_b3_header_key_s1(const CombB3HeaderPre &pre, u
     c_g3_z0_s1_fma(v1, v6, v11, v12, one);
 
     uint32_t v2 = pre.v2_7_sum; v13 = c_rotr16(v13 ^ v2);
-    v8 = c_add_s1_fma(v8, v13, one); v7 = c_rotr12(v7 ^ v8);
-    v2 = c_add_s1_fma(v2, v7,  one); v13 = c_rotr8(v13 ^ v2);
-    v8 = c_add_s1_fma(v8, v13, one); v7 = c_rotr7(v7 ^ v8);
+    v8 = c_add_s1_c_fma(v8, v13, one); v7 = c_rotr12(v7 ^ v8);
+    v2 = c_add_s1_fma(v2, v7,  one);   v13 = c_rotr8(v13 ^ v2);
+    v8 = c_add_s1_c_fma(v8, v13, one); v7 = c_rotr7(v7 ^ v8);
 
     uint32_t v3 = pre.v3_4_sum, v14 = pre.v14_d3;
-    v9 = c_add_s1_fma(v9, v14, one); v4 = c_rotr12(v4 ^ v9);
-    v3 = c_add_s1_fma(v3, v4,  one); v14 = c_rotr8(v14 ^ v3);
-    v9 = c_add_s1_fma(v9, v14, one); v4 = c_rotr7(v4 ^ v9);
+    v9 = c_add_s1_c_fma(v9, v14, one); v4 = c_rotr12(v4 ^ v9);
+    v3 = c_add_s1_fma(v3, v4,  one);   v14 = c_rotr8(v14 ^ v3);
+    v9 = c_add_s1_c_fma(v9, v14, one); v4 = c_rotr7(v4 ^ v9);
 
     c_g3_zy_s1_fma(v0,v4,v8,v12, m2, one); c_g3_zy_s1_fma(v1,v5,v9,v13, m3, one);
     c_g3_zx_s1_fma(v2,v6,v10,v14,m0, one); c_g3_z0_s1_fma(v3,v7,v11,v15,    one);
@@ -2256,11 +2260,11 @@ __device__ __forceinline__ uint32_t c_chacha8_count_fma(
     uint32_t x4=k[0], x5=k[1], x6=k[2], x7=k[3], x8=k[4], x9=k[5], x10=k[6], x11=k[7];
     uint32_t x12=CTR, x13=0u, x14=0u, x15=0u;
     #define CQR_P2(a,b,c,d) \
-        a=c_add_s1_fma(a,b,one); d=c_rotr16(d^a); c=c_add_s1_fma(c,d,one); b=c_rotl12(b^c); \
-        a=c_add_s1_fma(a,b,one); d=c_rotl8(d^a);  c=c_add_s1_fma(c,d,one); b=c_rotl7(b^c);
+        a=c_add_s1_fma(a,b,one); d=c_rotr16(d^a); c=c_add_s1_c_fma(c,d,one); b=c_rotl12(b^c); \
+        a=c_add_s1_fma(a,b,one); d=c_rotl8(d^a);  c=c_add_s1_c_fma(c,d,one); b=c_rotl7(b^c);
     #define CQR_P2Z(a,b,c,d) \
-        a=c_add_s1_fma(a,b,one); d=c_rotr16(a);   c=c_add_s1_fma(c,d,one); b=c_rotl12(b^c); \
-        a=c_add_s1_fma(a,b,one); d=c_rotl8(d^a);  c=c_add_s1_fma(c,d,one); b=c_rotl7(b^c);
+        a=c_add_s1_fma(a,b,one); d=c_rotr16(a);   c=c_add_s1_c_fma(c,d,one); b=c_rotl12(b^c); \
+        a=c_add_s1_fma(a,b,one); d=c_rotl8(d^a);  c=c_add_s1_c_fma(c,d,one); b=c_rotl7(b^c);
     if constexpr (CTR == 0u) { CQR_P2Z(x0,x4,x8,x12); } else { CQR_P2(x0,x4,x8,x12); }
     CQR_P2Z(x1,x5,x9,x13); CQR_P2Z(x2,x6,x10,x14); CQR_P2Z(x3,x7,x11,x15);
     CQR_P2(x0,x5,x10,x15); CQR_P2(x1,x6,x11,x12);  CQR_P2(x2,x7,x8,x13); CQR_P2(x3,x4,x9,x14);
@@ -2283,10 +2287,10 @@ __device__ __forceinline__ uint32_t c_chacha8_count_fma(
 
     uint32_t s0 = ld_b(x12), s1 = ld_b(x13), s2 = ld_b(x14), s3 = ld_b(x15);
     auto acc4 = [&](uint32_t u0, uint32_t u1, uint32_t u2, uint32_t u3) {
-        s0 = c_add_s1_fma(s0, ld_b(u0), one);
-        s1 = c_add_s1_fma(s1, ld_b(u1), one);
-        s2 = c_add_s1_fma(s2, ld_b(u2), one);
-        s3 = c_add_s1_fma(s3, ld_b(u3), one);
+        s0 = c_add_s1_c_fma(s0, ld_b(u0), one);
+        s1 = c_add_s1_c_fma(s1, ld_b(u1), one);
+        s2 = c_add_s1_c_fma(s2, ld_b(u2), one);
+        s3 = c_add_s1_c_fma(s3, ld_b(u3), one);
     };
     acc4(c_add_s1_fma(x0,0x61707865u,one), c_add_s1_fma(x1,0x3320646eu,one), c_add_s1_fma(x2,0x79622d32u,one), c_add_s1_fma(x3,0x6b206574u,one));
     acc4(c_add_s1_fma(x4,k[0],one),        c_add_s1_fma(x5,k[1],one),        c_add_s1_fma(x6,k[2],one),        c_add_s1_fma(x7,k[3],one));
@@ -2358,11 +2362,11 @@ __device__ __forceinline__ uint32_t c_chacha8_count_s1_zerooff(
     uint32_t x4=k[0], x5=k[1], x6=k[2], x7=k[3], x8=k[4], x9=k[5], x10=k[6], x11=k[7];
     uint32_t x12=CTR, x13=0u, x14=0u, x15=0u;
     #define CQR_LZ(a,b,c,d) \
-        a=c_add_s1_fma(a,b,one); d=c_rotr16(d^a); c=c_add_s1_fma(c,d,one); b=c_rotl12(b^c); \
-        a=c_add_s1_fma(a,b,one); d=c_rotl8(d^a);  c=c_add_s1_fma(c,d,one); b=c_rotl7(b^c);
+        a=c_add_s1_fma(a,b,one); d=c_rotr16(d^a); c=c_add_s1_c_fma(c,d,one); b=c_rotl12(b^c); \
+        a=c_add_s1_fma(a,b,one); d=c_rotl8(d^a);  c=c_add_s1_c_fma(c,d,one); b=c_rotl7(b^c);
     #define CQR_LZZ(a,b,c,d) \
-        a=c_add_s1_fma(a,b,one); d=c_rotr16(a);   c=c_add_s1_fma(c,d,one); b=c_rotl12(b^c); \
-        a=c_add_s1_fma(a,b,one); d=c_rotl8(d^a);  c=c_add_s1_fma(c,d,one); b=c_rotl7(b^c);
+        a=c_add_s1_fma(a,b,one); d=c_rotr16(a);   c=c_add_s1_c_fma(c,d,one); b=c_rotl12(b^c); \
+        a=c_add_s1_fma(a,b,one); d=c_rotl8(d^a);  c=c_add_s1_c_fma(c,d,one); b=c_rotl7(b^c);
     if constexpr (CTR == 0u) { CQR_LZZ(x0,x4,x8,x12); } else { CQR_LZ(x0,x4,x8,x12); }
     CQR_LZZ(x1,x5,x9,x13); CQR_LZZ(x2,x6,x10,x14); CQR_LZZ(x3,x7,x11,x15);
     CQR_LZ(x0,x5,x10,x15); CQR_LZ(x1,x6,x11,x12);  CQR_LZ(x2,x7,x8,x13); CQR_LZ(x3,x4,x9,x14);
@@ -2381,10 +2385,10 @@ __device__ __forceinline__ uint32_t c_chacha8_count_s1_zerooff(
 
     uint32_t s0 = ld_b(x12), s1 = ld_b(x13), s2 = ld_b(x14), s3 = ld_b(x15);
     auto acc4 = [&](uint32_t u0, uint32_t u1, uint32_t u2, uint32_t u3) {
-        s0 = c_add_s1_fma(s0, ld_b(u0), one);
-        s1 = c_add_s1_fma(s1, ld_b(u1), one);
-        s2 = c_add_s1_fma(s2, ld_b(u2), one);
-        s3 = c_add_s1_fma(s3, ld_b(u3), one);
+        s0 = c_add_s1_c_fma(s0, ld_b(u0), one);
+        s1 = c_add_s1_c_fma(s1, ld_b(u1), one);
+        s2 = c_add_s1_c_fma(s2, ld_b(u2), one);
+        s3 = c_add_s1_c_fma(s3, ld_b(u3), one);
     };
     acc4(c_add_s1_fma(x0,0x61707865u,one), c_add_s1_fma(x1,0x3320646eu,one), c_add_s1_fma(x2,0x79622d32u,one), c_add_s1_fma(x3,0x6b206574u,one));
     acc4(c_add_s1_fma(x4,k[0],one),        c_add_s1_fma(x5,k[1],one),        c_add_s1_fma(x6,k[2],one),        c_add_s1_fma(x7,k[3],one));
@@ -2498,6 +2502,25 @@ static __device__ __forceinline__ CandJob c_stage1_eval_cand(
                     if (k0 == 3u) {
                         if ((__ldg(&c_s1.d_d5m0[b0]) & __ldg(&c_s1.d_d5m0[b1]) & __ldg(&c_s1.d_d5m0[b2])) != 0u) ok0 = false;
                     }
+                } else if constexpr (S1_MODE == S1_HYBRID_K3_K3 || S1_MODE == S1_HYBRID_K4_K3) {
+                    if (k0 == 3u && c_s1.m3_ov_max < 32u) {
+                        const uint32_t d0 = __ldg(&c_s1.d_d5m0[b0]);
+                        const uint32_t d1 = __ldg(&c_s1.d_d5m0[b1]);
+                        const uint32_t d2 = __ldg(&c_s1.d_d5m0[b2]);
+                        const uint32_t m_ov = (d0 & d1) | (d0 & d2) | (d1 & d2);
+                        if ((uint32_t)__popc(m_ov) > c_s1.m3_ov_max) ok0 = false;
+                    } else if constexpr (S1_MODE == S1_HYBRID_K4_K3) {
+                        if (k0 == 4u && c_s1.m4_ov_max < 32u) {
+                            const uint32_t d0 = __ldg(&c_s1.d_d5m0[b0]);
+                            const uint32_t d1 = __ldg(&c_s1.d_d5m0[b1]);
+                            const uint32_t d2 = __ldg(&c_s1.d_d5m0[b2]);
+                            const uint32_t d3 = __ldg(&c_s1.d_d5m0[b3]);
+                            const uint32_t p0 = d0 ^ d1, a0 = d0 & d1;
+                            const uint32_t p1 = d2 ^ d3, a1 = d2 & d3;
+                            const uint32_t m_ov = a0 | a1 | (p0 & p1);
+                            if ((uint32_t)__popc(m_ov) > c_s1.m4_ov_max) ok0 = false;
+                        }
+                    }
                 }
                 pass_both = ok0;
             }
@@ -2553,6 +2576,25 @@ static __device__ __forceinline__ CandJob c_stage1_eval_cand(
                     if (k0 == 3u) {
                         const uint32_t m_all3 = __ldg(&c_s1.d_d5m0[b0]) & __ldg(&c_s1.d_d5m0[b1]) & __ldg(&c_s1.d_d5m0[b2]);
                         if ((uint32_t)__popc(m_all3) > c_s1.m3_max) ok0 = false;
+                    }
+                } else if constexpr (S1_MODE == S1_HYBRID_K3_K3 || S1_MODE == S1_HYBRID_K4_K3) {
+                    if (k0 == 3u && c_s1.m3_ov_max < 32u) {
+                        const uint32_t d0 = __ldg(&c_s1.d_d5m0[b0]);
+                        const uint32_t d1 = __ldg(&c_s1.d_d5m0[b1]);
+                        const uint32_t d2 = __ldg(&c_s1.d_d5m0[b2]);
+                        const uint32_t m_ov = (d0 & d1) | (d0 & d2) | (d1 & d2);
+                        if ((uint32_t)__popc(m_ov) > c_s1.m3_ov_max) ok0 = false;
+                    } else if constexpr (S1_MODE == S1_HYBRID_K4_K3) {
+                        if (k0 == 4u && c_s1.m4_ov_max < 32u) {
+                            const uint32_t d0 = __ldg(&c_s1.d_d5m0[b0]);
+                            const uint32_t d1 = __ldg(&c_s1.d_d5m0[b1]);
+                            const uint32_t d2 = __ldg(&c_s1.d_d5m0[b2]);
+                            const uint32_t d3 = __ldg(&c_s1.d_d5m0[b3]);
+                            const uint32_t p0 = d0 ^ d1, a0 = d0 & d1;
+                            const uint32_t p1 = d2 ^ d3, a1 = d2 & d3;
+                            const uint32_t m_ov = a0 | a1 | (p0 & p1);
+                            if ((uint32_t)__popc(m_ov) > c_s1.m4_ov_max) ok0 = false;
+                        }
                     }
                 }
             }
@@ -2726,6 +2768,7 @@ static __device__ __noinline__ uint32_t c_stage1_drain_warp(
 
 template <int K0_MAX, int K1_MAX, int S1_MODE, bool SLOT0_FIRST, bool SMALL_L2 = false>
 static __device__ __forceinline__ void c_stage1_step_nonce(
+    const CombB3HeaderPre &pre,
     uint32_t nonce, bool valid, uint32_t lane, uint32_t qidx,
     const uint8_t *__restrict__ s_b_first,
     uint32_t *__restrict__ wq_w, uint8_t *__restrict__ wq_k0, uint32_t &w_cnt,
@@ -2735,7 +2778,7 @@ static __device__ __forceinline__ void c_stage1_step_nonce(
     uint32_t k0_cnt = 0u;
     uint32_t key[8];
     if (valid) {
-        c_b3_header_key_s1(c_pre, nonce, key, k_one);
+        c_b3_header_key_s1(pre, nonce, key, k_one);
         if constexpr (SLOT0_FIRST) {
             const uint32_t cnt0 = c_chacha8_count_s1_zerooff<0u>(key, N_first, s_b_first, k_one);
             pass_first = (cnt0 <= (uint32_t)K0_MAX);
@@ -2777,7 +2820,8 @@ __global__ void NEB_STAGE1_LB(S1_MODE == S1_FUSED_K11 || S1_MODE == S1_FUSED_LUT
     uint32_t qidx,
     const uint8_t  *__restrict__ d_bytes_first, // 1-byte active table for first-checked slot
     uint32_t k_one,
-    const volatile uint32_t *d_abort)
+    const volatile uint32_t *d_abort,
+    CombB3HeaderPre pre)
 {
     extern __shared__ uint8_t s_dyn[];
     const uint32_t warp = threadIdx.x >> 5;
@@ -2807,13 +2851,13 @@ __global__ void NEB_STAGE1_LB(S1_MODE == S1_FUSED_K11 || S1_MODE == S1_FUSED_LUT
             if (__shfl_sync(0xFFFFFFFFu, ab, 0)) { aborted = true; break; }
         }
         c_stage1_step_nonce<K0_MAX, K1_MAX, S1_MODE, SLOT0_FIRST, SMALL_L2>(
-            nonce, true, lane, qidx, s_dyn, wq_w, wq_k0, w_cnt,
+            pre, nonce, true, lane, qidx, s_dyn, wq_w, wq_k0, w_cnt,
             N_first, k_one, fused_eval);
         nonce += grid_stride32;
     }
     if (!aborted && rem_count > 0u) {
         c_stage1_step_nonce<K0_MAX, K1_MAX, S1_MODE, SLOT0_FIRST, SMALL_L2>(
-            nonce, tid_global < rem_count, lane, qidx, s_dyn, wq_w, wq_k0, w_cnt,
+            pre, nonce, tid_global < rem_count, lane, qidx, s_dyn, wq_w, wq_k0, w_cnt,
             N_first, k_one, fused_eval);
     }
     if (w_cnt > 0u) {
@@ -2912,7 +2956,8 @@ __global__ void __launch_bounds__(256, 4) k_stage1_lut23_fused(
     uint32_t start_nonce, uint32_t count,
     const uint8_t  *__restrict__ d_bytes0,
     uint32_t k_one,
-    const volatile uint32_t *d_abort)
+    const volatile uint32_t *d_abort,
+    CombB3HeaderPre pre)
 {
     extern __shared__ uint8_t s_dyn[];
     const uint32_t warp = threadIdx.x >> 5;
@@ -2945,7 +2990,7 @@ __global__ void __launch_bounds__(256, 4) k_stage1_lut23_fused(
         bool pass_first = false;
         if (valid) {
             uint32_t key[8];
-            c_b3_header_key_s1(c_pre, nonce, key, k_one);
+            c_b3_header_key_s1(pre, nonce, key, k_one);
             const uint32_t cnt0 = c_chacha8_count_s1_zerooff<0u>(key, N0, s_dyn, k_one);
             pass_first = (cnt0 <= 2u);
         }
@@ -5095,6 +5140,11 @@ struct SlotGpu {
     uint32_t *d_slot_stats = nullptr;// [0]=sum_popc_d5m, [1]=sum_ovf12_nz
     double    avg_d5m = 8.5;
     double    ovf_frac = 0.25;
+    double    mov3_pmf[33] = {0};
+    double    mov4_pmf[33] = {0};
+    double    avg_sing3 = 8.5;
+    double    avg_sing4 = 7.75;
+    bool      has_mov_pmf = false;
     uint32_t *d_b_single = nullptr;
     uint32_t *d_b_d5m = nullptr;
     uint32_t *d_b_cl6_meta = nullptr;
@@ -5135,6 +5185,11 @@ struct CombinedEngine {
     bool small_l2 = false;
     bool l2_pinned = false;
     int user_m3_max = -1; // -1 = auto-tuned, 0..32 = explicit override for Order-2 IE k0==3
+    int user_m3_ov_max = -1; // -1 = auto knapsack, 0..32 = explicit popc(m_ov) limit for HYBRID k0==3
+    int user_m4_ov_max = -1; // -1 = auto knapsack, 0..32 = explicit popc(m_ov) limit for HYBRID k0==4
+    CombB3HeaderPre h_pre{};
+    struct OccCacheEntry { const void *fn; size_t smem; uint32_t blocks; };
+    std::vector<OccCacheEntry> occ_cache;
 
     bool has_dataset_hash = false;
     uint8_t dataset_hash[32] = {0};
@@ -5164,6 +5219,13 @@ struct CombinedEngine {
 
 static uint32_t get_le32_h(const uint8_t *p) {
     return (uint32_t)p[0] | ((uint32_t)p[1]<<8) | ((uint32_t)p[2]<<16) | ((uint32_t)p[3]<<24);
+}
+static inline uint32_t comb_popc32(uint32_t x) {
+#if defined(_MSC_VER)
+    return (uint32_t)__popcnt(x);
+#else
+    return (uint32_t)__builtin_popcount(x);
+#endif
 }
 
 struct CombDsCtx { const uint8_t *vals, *labs; };
@@ -5772,6 +5834,45 @@ double comb_build_slot_gpu(
         }
     }
 
+    // Phase 14B: Empirical Slot-0 m_ov / singleton PMF (8192 xorshift32 tuples over d_d5m)
+    memset(sg.mov3_pmf, 0, sizeof(sg.mov3_pmf));
+    memset(sg.mov4_pmf, 0, sizeof(sg.mov4_pmf));
+    sg.has_mov_pmf = false;
+    if (slot == 0 && M > 0u) {
+        std::vector<uint32_t> h_d5m(M);
+        CK(cudaMemcpy(h_d5m.data(), sg.d_d5m, (size_t)M * sizeof(uint32_t), cudaMemcpyDeviceToHost));
+        uint32_t rng = 0x9E3779B9u ^ M ^ (uint32_t)wh[0];
+        if (rng == 0u) rng = 0x12345678u;
+        auto xs = [&]() -> uint32_t {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            return rng;
+        };
+        uint64_t sum_s3 = 0, sum_s4 = 0;
+        constexpr uint32_t NSAMP = 8192u;
+        for (uint32_t s = 0; s < NSAMP; ++s) {
+            const uint32_t d0 = h_d5m[xs() % M];
+            const uint32_t d1 = h_d5m[xs() % M];
+            const uint32_t d2 = h_d5m[xs() % M];
+            const uint32_t d3 = h_d5m[xs() % M];
+            const uint32_t ov3 = (d0 & d1) | (d0 & d2) | (d1 & d2);
+            const uint32_t s3  = (d0 ^ d1 ^ d2) & ~ov3;
+            sg.mov3_pmf[comb_popc32(ov3)] += 1.0 / (double)NSAMP;
+            sum_s3 += (uint64_t)comb_popc32(s3);
+
+            const uint32_t p0 = d0 ^ d1, a0 = d0 & d1;
+            const uint32_t p1 = d2 ^ d3, a1 = d2 & d3;
+            const uint32_t ov4 = a0 | a1 | (p0 & p1);
+            const uint32_t s4  = (p0 ^ p1) & ~ov4;
+            sg.mov4_pmf[comb_popc32(ov4)] += 1.0 / (double)NSAMP;
+            sum_s4 += (uint64_t)comb_popc32(s4);
+        }
+        sg.avg_sing3 = (double)sum_s3 / (double)NSAMP;
+        sg.avg_sing4 = (double)sum_s4 / (double)NSAMP;
+        sg.has_mov_pmf = true;
+    }
+
     {
         std::lock_guard<std::mutex> lk(e->snap_mu);
         memcpy(sg.weights_hash, weights_hash, 32);
@@ -5900,6 +6001,141 @@ static uint32_t comb_calc_triple_R1(const CombinedEngine *e, uint32_t M1) {
     return (best >= 3u) ? best : 0u;
 }
 
+static void comb_fill_fallback_pmf(double p_ov, int k, double pmf_out[33]) {
+    const double q = 1.0 - p_ov;
+    double c = 1.0;
+    for (int u = 0; u <= 32; ++u) {
+        pmf_out[u] = c * pow(p_ov, (double)u) * pow(q, (double)(32 - u));
+        c = c * (double)(32 - u) / (double)(u + 1);
+    }
+    (void)k;
+}
+
+struct OvKnapsackResult {
+    int m3_ov;
+    int m4_ov;
+    double eff;
+};
+
+static OvKnapsackResult comb_knapsack_best(
+    const CombinedEngine *e, bool with_k4,
+    double base_p, double base_t, double p_q3_raw, double p_q4_raw)
+{
+    const SlotGpu &s0 = e->s[0];
+    const bool small_l2 = e->small_l2;
+    const double scale_s2 = small_l2 ? 125000.0 : 450000.0;
+    const double w_ov = small_l2 ? 150.0 : 58.0;
+    const double ovp = std::min(1.0, std::max(0.0, s0.ovf_frac));
+    const double ov3_pen = 180.0 * (1.0 - pow(1.0 - ovp, 3.0));
+    const double ov4_pen = 180.0 * (1.0 - pow(1.0 - ovp, 4.0));
+
+    double pmf3[33], pmf4[33];
+    double sing3 = 8.5, sing4 = 7.75;
+    if (s0.has_mov_pmf) {
+        memcpy(pmf3, s0.mov3_pmf, sizeof(pmf3));
+        memcpy(pmf4, s0.mov4_pmf, sizeof(pmf4));
+        sing3 = s0.avg_sing3;
+        sing4 = s0.avg_sing4;
+    } else {
+        const double d5p = std::min(1.0, std::max(0.0, s0.avg_d5m / 32.0));
+        const double p_ov3 = d5p * d5p * (3.0 - 2.0 * d5p);
+        const double p_ov4 = 1.0 - pow(1.0 - d5p, 4.0) - 4.0 * d5p * pow(1.0 - d5p, 3.0);
+        comb_fill_fallback_pmf(p_ov3, 3, pmf3);
+        comb_fill_fallback_pmf(p_ov4, 4, pmf4);
+        sing3 = 32.0 * 3.0 * d5p * (1.0 - d5p) * (1.0 - d5p);
+        sing4 = 32.0 * 4.0 * d5p * pow(1.0 - d5p, 3.0);
+    }
+
+    double pref_f3[33], pref_dt3[33], pref_f4[33], pref_dt4[33];
+    double cf3 = 0.0, cdt3 = 0.0, cf4 = 0.0, cdt4 = 0.0;
+    for (int u = 0; u <= 32; ++u) {
+        const double cyc3 = std::max(360.0, 240.0 + 15.0 * sing3 + w_ov * (double)u + ov3_pen);
+        const double cyc4 = std::max(360.0, 260.0 + 15.0 * sing4 + w_ov * (double)u + ov4_pen);
+        cf3  += pmf3[u];
+        cdt3 += pmf3[u] * cyc3 / scale_s2;
+        cf4  += pmf4[u];
+        cdt4 += pmf4[u] * cyc4 / scale_s2;
+        pref_f3[u] = cf3;   pref_dt3[u] = cdt3;
+        pref_f4[u] = cf4;   pref_dt4[u] = cdt4;
+    }
+
+    const int t3_lo = (e->user_m3_ov_max >= 0) ? std::min(32, e->user_m3_ov_max) : 0;
+    const int t3_hi = (e->user_m3_ov_max >= 0) ? t3_lo : 32;
+    const int t4_lo = with_k4 ? ((e->user_m4_ov_max >= 0) ? std::min(32, e->user_m4_ov_max) : 0) : 32;
+    const int t4_hi = with_k4 ? ((e->user_m4_ov_max >= 0) ? t4_lo : 32) : 32;
+
+    OvKnapsackResult res{ t3_hi, t4_hi, -1.0 };
+    for (int t3 = t3_lo; t3 <= t3_hi; ++t3) {
+        const double p3 = p_q3_raw * pref_f3[t3];
+        const double dt3 = p_q3_raw * pref_dt3[t3];
+        if (!with_k4) {
+            const double eff = (base_p + p3) / std::max(1e-12, base_t + dt3);
+            if (eff > res.eff) { res.eff = eff; res.m3_ov = t3; res.m4_ov = 32; }
+        } else {
+            for (int t4 = t4_lo; t4 <= t4_hi; ++t4) {
+                const double p4 = p_q4_raw * pref_f4[t4];
+                const double dt4 = p_q4_raw * pref_dt4[t4];
+                const double eff = (base_p + p3 + p4) / std::max(1e-12, base_t + dt3 + dt4);
+                if (eff > res.eff) { res.eff = eff; res.m3_ov = t3; res.m4_ov = t4; }
+            }
+        }
+    }
+    const double eff_hi = (base_p + p_q3_raw * pref_f3[t3_hi] + (with_k4 ? p_q4_raw * pref_f4[t4_hi] : 0.0))
+                        / std::max(1e-12, base_t + p_q3_raw * pref_dt3[t3_hi] + (with_k4 ? p_q4_raw * pref_dt4[t4_hi] : 0.0));
+    if (e->user_m3_ov_max < 0 && e->user_m4_ov_max < 0 && res.eff <= eff_hi * 1.015) {
+        res.m3_ov = 32;
+        res.m4_ov = 32;
+        res.eff = eff_hi;
+    } else {
+        if (e->user_m3_ov_max < 0 && pref_f3[res.m3_ov] >= 0.96) res.m3_ov = 32;
+        if (with_k4 && e->user_m4_ov_max < 0 && pref_f4[res.m4_ov] >= 0.96) res.m4_ov = 32;
+    }
+    return res;
+}
+
+void comb_set_hybrid_ov_limits(CombinedEngine *e, int m3_ov_max, int m4_ov_max) {
+    if (!e) return;
+    e->user_m3_ov_max = (m3_ov_max < 0) ? -1 : std::min(32, m3_ov_max);
+    e->user_m4_ov_max = (m4_ov_max < 0) ? -1 : std::min(32, m4_ov_max);
+}
+
+void comb_resolve_hybrid_ov_limits(const CombinedEngine *e, CombinedStrategy st, int *out_m3_ov_max, int *out_m4_ov_max) {
+    if (out_m3_ov_max) *out_m3_ov_max = 32;
+    if (out_m4_ov_max) *out_m4_ov_max = 32;
+    if (!e || (st != COMB_HYBRID_K3_K3 && st != COMB_HYBRID_K4_K3)) return;
+    if (!e->s[0].valid || !e->s[1].valid || e->s[0].N == 0 || e->s[1].N == 0) {
+        if (out_m3_ov_max && e->user_m3_ov_max >= 0) *out_m3_ov_max = std::min(32, e->user_m3_ov_max);
+        if (out_m4_ov_max && e->user_m4_ov_max >= 0) *out_m4_ov_max = std::min(32, e->user_m4_ov_max);
+        return;
+    }
+    const bool with_k4 = (st == COMB_HYBRID_K4_K3);
+    const double p0 = (double)e->s[0].M / (double)e->s[0].N;
+    const double p1 = (double)e->s[1].M / (double)e->s[1].N;
+    const double pk0_2 = binom_cdf16(p0, 2), pk0_3 = binom_cdf16(p0, 3), pk0_4 = binom_cdf16(p0, 4);
+    const double pk1_2 = binom_cdf16(p1, 2), pk1_3 = binom_cdf16(p1, 3);
+    const uint32_t r1_t = (e->s[0].M <= MAX_M_PAIR && e->s[1].M <= MAX_M_PAIR)
+        ? comb_calc_triple_R1(e, e->s[1].M) : 0u;
+    const double cov1_t3 = (r1_t >= 3u)
+        ? (pk1_2 + (pk1_3 - pk1_2) * pow((double)r1_t / (double)e->s[1].M, 3.0))
+        : pk1_2;
+
+    const bool small_l2 = e->small_l2;
+    const double s1_base = small_l2 ? 7300.0 : 15100.0;
+    const double lut2_mhs = small_l2 ? 1600.0 : 4200.0;
+    const double lut3_mhs = small_l2 ? 1200.0 : 3200.0;
+    const double drain_rate = small_l2 ? 1200.0 : 3600.0;
+    const double p22 = pk0_2 * pk1_2;
+    const double p_lut3 = std::max(0.0, pk0_2 * (cov1_t3 - pk1_2));
+    const double base_p = pk0_2 * cov1_t3;
+    const double p_drain = with_k4 ? pk0_4 : pk0_3;
+    const double base_t = (1.0 / (s1_base * (with_k4 ? 0.98 : 0.99))) + (p22 / lut2_mhs) + (p_lut3 / lut3_mhs) + (p_drain / drain_rate);
+    const double p_q3_raw = std::max(0.0, (pk0_3 - pk0_2) * cov1_t3);
+    const double p_q4_raw = std::max(0.0, (pk0_4 - pk0_3) * cov1_t3);
+    const OvKnapsackResult kr = comb_knapsack_best(e, with_k4, base_p, base_t, p_q3_raw, p_q4_raw);
+    if (out_m3_ov_max) *out_m3_ov_max = kr.m3_ov;
+    if (out_m4_ov_max) *out_m4_ov_max = with_k4 ? kr.m4_ov : 32;
+}
+
 CombinedStrategy comb_resolve_strategy(CombinedEngine *e, CombinedStrategy requested) {
     if (requested != COMB_AUTO || !e || !e->s[0].valid || !e->s[1].valid) return requested;
     const double p0 = (double)e->s[0].M / (double)e->s[0].N;
@@ -5916,10 +6152,11 @@ CombinedStrategy comb_resolve_strategy(CombinedEngine *e, CombinedStrategy reque
     const bool can_p1 = (e->s[1].M <= MAX_M_PAIR);
     const bool small_l2 = e->small_l2;
 
-    // P11 Marginal Value Theorem calibrated to real-silicon + per-slot avg_d5m & ovf_frac:
-    const double s1_base  = small_l2 ? 6800.0 : 13555.0;
-    const double lut2_mhs = small_l2 ? 1600.0 : 4200.0;
-    const double lut3_mhs = small_l2 ? 1200.0 : 3200.0;
+    // P14 Marginal Value Theorem calibrated to real-silicon + per-slot avg_d5m & ovf_frac:
+    const double s1_base    = small_l2 ? 7300.0 : 15100.0;
+    const double lut2_mhs   = small_l2 ? 1600.0 : 4200.0;
+    const double lut3_mhs   = small_l2 ? 1200.0 : 3200.0;
+    const double drain_rate = small_l2 ? 1200.0 : 3600.0;
 
     auto eval_slot_mhs = [&](int slot, int k) -> double {
         const SlotGpu &sg = e->s[slot];
@@ -5963,11 +6200,11 @@ CombinedStrategy comb_resolve_strategy(CombinedEngine *e, CombinedStrategy reque
             double p_q3  = std::max(0.0, (pk0_3 - pk0_2) * pk1_1);
             double p_q4  = std::max(0.0, (pk0_4 - pk0_3) * pk1_1);
             double p_tot = pk0_4 * pk1_1;
-            eff_h41 = p_tot / ((1.0 / (s1_base * 0.96)) + (p_lut / lut2_mhs) + (p_q3 / r_q3) + (p_q4 / r_q4));
+            eff_h41 = p_tot / ((1.0 / (s1_base * 0.96)) + (p_lut / lut2_mhs) + (p_q3 / r_q3) + (p_q4 / r_q4) + (pk0_4 / drain_rate));
         } else {
             double p_lut = p11;
             double p_ev  = std::max(0.0, pk0_4 * pk1_1 - p_lut);
-            eff_h41 = (pk0_4 * pk1_1) / ((1.0 / (s1_base * 0.92)) + (p_lut / lut2_mhs) + (p_ev / (r_q4 * 0.65)));
+            eff_h41 = (pk0_4 * pk1_1) / ((1.0 / (s1_base * 0.92)) + (p_lut / lut2_mhs) + (p_ev / (r_q4 * 0.65)) + (pk0_4 / drain_rate));
         }
         if (eff_h41 > best_eff) { best_eff = eff_h41; best = COMB_HYBRID_K4_K1; }
     }
@@ -5991,11 +6228,11 @@ CombinedStrategy comb_resolve_strategy(CombinedEngine *e, CombinedStrategy reque
             double p_q3 = std::max(0.0, (pk0_3 - pk0_2) * pk1_2);
             double p_q4 = std::max(0.0, (pk0_4 - pk0_3) * pk1_2);
             double p_tot = pk0_4 * pk1_2;
-            eff_h42 = p_tot / ((1.0 / (s1_base * 0.96)) + (p22 / lut2_mhs) + (p_q3 / r_q3) + (p_q4 / r_q4));
+            eff_h42 = p_tot / ((1.0 / (s1_base * 0.96)) + (p22 / lut2_mhs) + (p_q3 / r_q3) + (p_q4 / r_q4) + (pk0_4 / drain_rate));
         } else {
             double p_lut = pk0_1 * pk1_2;
             double p_ev  = std::max(0.0, pk0_4 * pk1_2 - p_lut);
-            eff_h42 = (pk0_4 * pk1_2) / ((1.0 / (s1_base * 0.92)) + (p_lut / lut2_mhs) + (p_ev / (r_q4 * 0.65)));
+            eff_h42 = (pk0_4 * pk1_2) / ((1.0 / (s1_base * 0.92)) + (p_lut / lut2_mhs) + (p_ev / (r_q4 * 0.65)) + (pk0_4 / drain_rate));
         }
         if (eff_h42 > best_eff) { best_eff = eff_h42; best = COMB_HYBRID_K4_K2; }
     }
@@ -6008,7 +6245,7 @@ CombinedStrategy comb_resolve_strategy(CombinedEngine *e, CombinedStrategy reque
         const double p_q1_4 = std::max(0.0, pk0_2 * (pk1_4 - pk1_3));
         const double p_tot  = p22 + p_q3 + p_q4 + p_q1_3 + p_q1_4;
         const double t = (1.0 / (s1_base * 0.95)) + (p22 / lut2_mhs)
-                       + (p_q3 / r_q3) + (p_q4 / r_q4) + (p_q1_3 / r_q1_3) + (p_q1_4 / r_q1_4);
+                       + (p_q3 / r_q3) + (p_q4 / r_q4) + (p_q1_3 / r_q1_3) + (p_q1_4 / r_q1_4) + (pk0_4 / drain_rate);
         double eff_cross = p_tot / t;
         if (eff_cross > best_eff) { best_eff = eff_cross; best = COMB_CROSS_L; }
     }
@@ -6036,15 +6273,17 @@ CombinedStrategy comb_resolve_strategy(CombinedEngine *e, CombinedStrategy reque
         const double eff_lut23 = p_tot23 / ((1.0 / s1_l23) + (p22 / lut2_mhs) + (p_lut3 / lut3_mhs));
         if (eff_lut23 > best_eff) { best_eff = eff_lut23; best = COMB_LUT_K2_K3; }
 
-        const double p_q3_t3 = std::max(0.0, (pk0_3 - pk0_2) * cov1_t3);
-        const double p_tot33 = pk0_3 * cov1_t3;
-        const double eff_h33 = p_tot33 / ((1.0 / (s1_base * 0.99)) + (p22 / lut2_mhs) + (p_lut3 / lut3_mhs) + (p_q3_t3 / (r_q3 * 0.97)));
-        if (eff_h33 > best_eff) { best_eff = eff_h33; best = COMB_HYBRID_K3_K3; }
+        const double base_p = pk0_2 * cov1_t3;
+        const double p_q3_raw = std::max(0.0, (pk0_3 - pk0_2) * cov1_t3);
+        const double p_q4_raw = std::max(0.0, (pk0_4 - pk0_3) * cov1_t3);
 
-        const double p_q4_t3 = std::max(0.0, (pk0_4 - pk0_3) * cov1_t3);
-        const double p_tot43 = pk0_4 * cov1_t3;
-        const double eff_h43 = p_tot43 / ((1.0 / (s1_base * 0.98)) + (p22 / lut2_mhs) + (p_lut3 / lut3_mhs) + (p_q3_t3 / (r_q3 * 0.97)) + (p_q4_t3 / (r_q4 * 0.97)));
-        if (eff_h43 > best_eff) { best_eff = eff_h43; best = COMB_HYBRID_K4_K3; }
+        const double base_t33 = (1.0 / (s1_base * 0.99)) + (p22 / lut2_mhs) + (p_lut3 / lut3_mhs) + (pk0_3 / drain_rate);
+        const OvKnapsackResult k33 = comb_knapsack_best(e, false, base_p, base_t33, p_q3_raw, 0.0);
+        if (k33.eff > best_eff) { best_eff = k33.eff; best = COMB_HYBRID_K3_K3; }
+
+        const double base_t43 = (1.0 / (s1_base * 0.98)) + (p22 / lut2_mhs) + (p_lut3 / lut3_mhs) + (pk0_4 / drain_rate);
+        const OvKnapsackResult k43 = comb_knapsack_best(e, true, base_p, base_t43, p_q3_raw, p_q4_raw);
+        if (k43.eff > best_eff) { best_eff = k43.eff; best = COMB_HYBRID_K4_K3; }
     }
 
     return best;
@@ -6083,9 +6322,24 @@ void comb_set_job(CombinedEngine *e, const uint8_t header80[80], const uint8_t t
 
     uint32_t bound[8];
     for (int i = 0; i < 8; ++i) bound[i] = get_le32_h(target_le + 4 * i);
+    e->h_pre = pre;
     CK(cudaSetDevice(e->gpu_id));
     CK(cudaMemcpyToSymbolAsync(c_pre, &pre, sizeof(CombB3HeaderPre), 0, cudaMemcpyHostToDevice, e->stream));
     CK(cudaMemcpyToSymbolAsync(c_bound, bound, 32, 0, cudaMemcpyHostToDevice, e->stream));
+}
+
+static uint32_t comb_get_s1_blocks_cached(CombinedEngine *e, const void *fn, size_t smem, int fallback_occ) {
+    for (const auto &ent : e->occ_cache) {
+        if (ent.fn == fn && ent.smem == smem) return ent.blocks;
+    }
+    int occ = 0;
+    if (cudaOccupancyMaxActiveBlocksPerMultiprocessor(&occ, fn, 256, smem) != cudaSuccess || occ <= 0) {
+        cudaGetLastError();
+        occ = fallback_occ;
+    }
+    const uint32_t blk = (uint32_t)e->sm_count * (uint32_t)occ;
+    e->occ_cache.push_back({fn, smem, blk});
+    return blk;
 }
 
 void comb_set_abort(CombinedEngine *e, uint32_t v) {
@@ -6319,15 +6573,10 @@ uint64_t comb_mine_batch(
         const bool s0_first = (p0 >= p1);
         const uint8_t *d_bytes_first = s0_first ? s0.d_act_bytes : s1.d_act_bytes;
         const size_t s1_smem = 2048u + ((((size_t)(s0_first ? s0.N : s1.N)) + 15u) & ~size_t(15u));
-        int occ = 0;
         const void *fn = s0_first
             ? (const void*)k_stage1_combined_filter<1, 1, S1_FUSED_K11, true>
             : (const void*)k_stage1_combined_filter<1, 1, S1_FUSED_K11, false>;
-        if (cudaOccupancyMaxActiveBlocksPerMultiprocessor(&occ, fn, 256, s1_smem) != cudaSuccess || occ <= 0) {
-            cudaGetLastError();
-            occ = 4;
-        }
-        uint32_t blocks = (uint32_t)e->sm_count * (uint32_t)occ;
+        uint32_t blocks = comb_get_s1_blocks_cached(e, fn, s1_smem, 4);
         CombS1Params h_s1{
             s0.d_act_bits, s1.d_act_bits,
             s0.d_aid, s1.d_aid,
@@ -6336,15 +6585,15 @@ uint64_t comb_mine_batch(
             nullptr, nullptr, nullptr,
             {e->qslot[0].d_s1_qs, e->qslot[1].d_s1_qs},
             {e->d_hits, e->d_hits},
-            s0.N, s1.N, 0u, 0u, 0u, 32u, MAX_HITS_COMB
+            s0.N, s1.N, 0u, 0u, 0u, 32u, 32u, 32u, MAX_HITS_COMB
         };
         CK(cudaMemcpyToSymbolAsync(c_s1, &h_s1, sizeof(CombS1Params), 0, cudaMemcpyHostToDevice, e->stream));
         if (s0_first) {
             k_stage1_combined_filter<1, 1, S1_FUSED_K11, true><<<blocks, 256, s1_smem, e->stream>>>(
-                start_nonce, count, 0u, d_bytes_first, k_one, e->d_abort);
+                start_nonce, count, 0u, d_bytes_first, k_one, e->d_abort, e->h_pre);
         } else {
             k_stage1_combined_filter<1, 1, S1_FUSED_K11, false><<<blocks, 256, s1_smem, e->stream>>>(
-                start_nonce, count, 0u, d_bytes_first, k_one, e->d_abort);
+                start_nonce, count, 0u, d_bytes_first, k_one, e->d_abort, e->h_pre);
         }
         CK(cudaGetLastError());
         CK(cudaMemcpyAsync(e->qslot[0].h_cnt_pinned, &e->qslot[0].d_q_cnts[5], sizeof(uint32_t), cudaMemcpyDeviceToHost, e->stream));
@@ -6379,18 +6628,13 @@ uint64_t comb_mine_batch(
             const void *fn = e->small_l2
                 ? (const void*)k_stage1_lut23_fused<true>
                 : (const void*)k_stage1_lut23_fused<false>;
-            int occ = 0;
-            if (cudaOccupancyMaxActiveBlocksPerMultiprocessor(&occ, fn, 256, s1_smem) != cudaSuccess || occ <= 0) {
-                cudaGetLastError();
-                occ = 4;
-            }
-            uint32_t blocks = (uint32_t)e->sm_count * (uint32_t)occ;
+            uint32_t blocks = comb_get_s1_blocks_cached(e, fn, s1_smem, 4);
             if (e->small_l2) {
                 k_stage1_lut23_fused<true><<<blocks, 256, s1_smem, e->stream>>>(
-                    start_nonce, count, s0.d_act_bytes, k_one, e->d_abort);
+                    start_nonce, count, s0.d_act_bytes, k_one, e->d_abort, e->h_pre);
             } else {
                 k_stage1_lut23_fused<false><<<blocks, 256, s1_smem, e->stream>>>(
-                    start_nonce, count, s0.d_act_bytes, k_one, e->d_abort);
+                    start_nonce, count, s0.d_act_bytes, k_one, e->d_abort, e->h_pre);
             }
             CK(cudaGetLastError());
             CK(cudaMemcpyAsync(e->qslot[0].h_cnt_pinned, &e->qslot[0].d_q_cnts[5], sizeof(uint32_t), cudaMemcpyDeviceToHost, e->stream));
@@ -6426,6 +6670,8 @@ uint64_t comb_mine_batch(
     const int k0_lim = (st == COMB_LUT_K2_K2 || st == COMB_LUT_K2_K3 || st == COMB_HYBRID_K2_K4) ? 2 : ((st == COMB_HYBRID_K3_K2 || st == COMB_HYBRID_K3_K3 || st == COMB_IE3_M0_LUT3) ? 3 : 4);
     const int k1_lim = (st == COMB_HYBRID_K4_K1) ? 1 : ((st == COMB_CROSS_L || st == COMB_HYBRID_K2_K4) ? 4 : (use_t1 ? 3 : 2));
     const uint32_t m3_max = (st == COMB_HYBRID_K3_K2) ? (uint32_t)comb_resolve_ie2_m3_max(e) : 32u;
+    int ov_k3 = 32, ov_k4 = 32;
+    comb_resolve_hybrid_ov_limits(e, st, &ov_k3, &ov_k4);
     const double pk0_lim = binom_cdf16(p0, k0_lim);
     const double pk1_lim = binom_cdf16(p1, k1_lim);
     const bool slot0_first = (st == COMB_HYBRID_K3_K2 || st == COMB_CROSS_L || st == COMB_HYBRID_K2_K4 || st == COMB_IE3_M0_LUT3)
@@ -6439,12 +6685,20 @@ uint64_t comb_mine_batch(
     const double pk1_u3 = use_t1 ? (pk1_2 + (pk1_3 - pk1_2) * pow((double)r1_triple / (double)std::max(1u, s1.M), 3.0))
                                  : (use_p1 ? pk1_2 : binom_cdf16(p1, 1));
     const double p_lut_est = (use_p0 ? pk0_2 : binom_cdf16(p0, 1)) * pk1_u3;
+    auto pmf_keep = [&](const double pmf[33], int cap) -> double {
+        if (cap >= 32 || !s0.has_mov_pmf) return 1.0;
+        double f = 0.0;
+        for (int u = 0; u <= cap && u <= 32; ++u) f += pmf[u];
+        return std::max(0.01, f);
+    };
     double p_q3_est = 0.0, p_q4_est = 0.0, p_q1_3_est = 0.0, p_q1_4_est = 0.0;
-    if (s1_mode == S1_IE2_K3 || s1_mode == S1_HYBRID_K3_K3) {
+    if (s1_mode == S1_IE2_K3) {
         p_q3_est = std::max(0.0, (pk0_3 - pk0_2) * pk1_u3);
+    } else if (s1_mode == S1_HYBRID_K3_K3) {
+        p_q3_est = std::max(0.0, (pk0_3 - pk0_2) * pmf_keep(s0.mov3_pmf, ov_k3) * pk1_u3);
     } else if (s1_mode == S1_HYBRID_K4_K3) {
-        p_q3_est = std::max(0.0, (pk0_3 - pk0_2) * pk1_u3);
-        p_q4_est = std::max(0.0, (pk0_4 - pk0_3) * pk1_u3);
+        p_q3_est = std::max(0.0, (pk0_3 - pk0_2) * pmf_keep(s0.mov3_pmf, ov_k3) * pk1_u3);
+        p_q4_est = std::max(0.0, (pk0_4 - pk0_3) * pmf_keep(s0.mov4_pmf, ov_k4) * pk1_u3);
     } else if (s1_mode == S1_IE3_M0_LUT3) {
         p_q3_est = std::max(0.0, (pk0_3 - pk0_2) * ie2_m3_keep_frac(0) * pk1_u3);
     } else if (s1_mode == S1_SPLIT_K4) {
@@ -6512,15 +6766,7 @@ uint64_t comb_mine_batch(
                            : (const void*)k_stage1_combined_filter<4, 1, S1_FALLBACK_K4, false>);
     }
 
-    uint32_t s1_blocks = (uint32_t)e->sm_count * 4u;
-    {
-        int occ = 0;
-        if (cudaOccupancyMaxActiveBlocksPerMultiprocessor(&occ, s1_fn, 256, s1_smem) == cudaSuccess && occ > 0) {
-            s1_blocks = (uint32_t)e->sm_count * (uint32_t)occ;
-        } else {
-            cudaGetLastError();
-        }
-    }
+    uint32_t s1_blocks = comb_get_s1_blocks_cached(e, s1_fn, s1_smem, 4);
 
     // Pin persisting L2 window on stream_s2 ONCE per comb_mine_batch call (zero per-chunk overhead!)
     if (st == COMB_HYBRID_K2_K4) {
@@ -6539,6 +6785,7 @@ uint64_t comb_mine_batch(
         {e->qslot[0].d_hits,  e->qslot[1].d_hits},
         s0.N, s1.N, s0.M, s1.M, r1_triple,
         (s1_mode == S1_IE3_M0_LUT3) ? 0u : ((s1_mode == S1_IE2_K3) ? m3_max : 32u),
+        (uint32_t)ov_k3, (uint32_t)ov_k4,
         MAX_HITS_COMB
     };
     CK(cudaMemcpyToSymbolAsync(c_s1, &h_s1, sizeof(CombS1Params), 0, cudaMemcpyHostToDevice, e->stream));
@@ -6552,81 +6799,81 @@ uint64_t comb_mine_batch(
         if (s1_mode == S1_LUT_K2_K2) {
             if (slot0_first) {
                 k_stage1_combined_filter<2, 2, S1_LUT_K2_K2, true><<<s1_blocks, 256, s1_smem, e->stream>>>(
-                    cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort);
+                    cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort, e->h_pre);
             } else {
                 k_stage1_combined_filter<2, 2, S1_LUT_K2_K2, false><<<s1_blocks, 256, s1_smem, e->stream>>>(
-                    cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort);
+                    cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort, e->h_pre);
             }
         } else if (s1_mode == S1_LUT_K2_K3) {
             if (slot0_first) {
                 k_stage1_combined_filter<2, 3, S1_LUT_K2_K3, true><<<s1_blocks, 256, s1_smem, e->stream>>>(
-                    cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort);
+                    cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort, e->h_pre);
             } else {
                 k_stage1_combined_filter<2, 3, S1_LUT_K2_K3, false><<<s1_blocks, 256, s1_smem, e->stream>>>(
-                    cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort);
+                    cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort, e->h_pre);
             }
         } else if (s1_mode == S1_HYBRID_K3_K3) {
             if (slot0_first) {
                 k_stage1_combined_filter<3, 3, S1_HYBRID_K3_K3, true><<<s1_blocks, 256, s1_smem, e->stream>>>(
-                    cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort);
+                    cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort, e->h_pre);
             } else {
                 k_stage1_combined_filter<3, 3, S1_HYBRID_K3_K3, false><<<s1_blocks, 256, s1_smem, e->stream>>>(
-                    cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort);
+                    cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort, e->h_pre);
             }
         } else if (s1_mode == S1_HYBRID_K4_K3) {
             if (slot0_first) {
                 k_stage1_combined_filter<4, 3, S1_HYBRID_K4_K3, true><<<s1_blocks, 256, s1_smem, e->stream>>>(
-                    cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort);
+                    cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort, e->h_pre);
             } else {
                 k_stage1_combined_filter<4, 3, S1_HYBRID_K4_K3, false><<<s1_blocks, 256, s1_smem, e->stream>>>(
-                    cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort);
+                    cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort, e->h_pre);
             }
         } else if (s1_mode == S1_IE3_M0_LUT3) {
             k_stage1_combined_filter<3, 3, S1_IE3_M0_LUT3, true><<<s1_blocks, 256, s1_smem, e->stream>>>(
-                cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort);
+                cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort, e->h_pre);
         } else if (s1_mode == S1_IE2_K3) {
             k_stage1_combined_filter<3, 2, S1_IE2_K3, true><<<s1_blocks, 256, s1_smem, e->stream>>>(
-                cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort);
+                cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort, e->h_pre);
         } else if (s1_mode == S1_CROSS_L) {
             k_stage1_combined_filter<4, 4, S1_CROSS_L, true><<<s1_blocks, 256, s1_smem, e->stream>>>(
-                cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort);
+                cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort, e->h_pre);
         } else if (s1_mode == S1_HYBRID_K2_K4) {
             k_stage1_combined_filter<2, 4, S1_HYBRID_K2_K4, true><<<s1_blocks, 256, s1_smem, e->stream>>>(
-                cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort);
+                cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort, e->h_pre);
         } else if (s1_mode == S1_SPLIT_K4) {
             if (use_p1) {
                 if (slot0_first) {
                     k_stage1_combined_filter<4, 2, S1_SPLIT_K4, true><<<s1_blocks, 256, s1_smem, e->stream>>>(
-                        cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort);
+                        cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort, e->h_pre);
                 } else {
                     k_stage1_combined_filter<4, 2, S1_SPLIT_K4, false><<<s1_blocks, 256, s1_smem, e->stream>>>(
-                        cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort);
+                        cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort, e->h_pre);
                 }
             } else {
                 if (slot0_first) {
                     k_stage1_combined_filter<4, 1, S1_SPLIT_K4, true><<<s1_blocks, 256, s1_smem, e->stream>>>(
-                        cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort);
+                        cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort, e->h_pre);
                 } else {
                     k_stage1_combined_filter<4, 1, S1_SPLIT_K4, false><<<s1_blocks, 256, s1_smem, e->stream>>>(
-                        cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort);
+                        cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort, e->h_pre);
                 }
             }
         } else {
             if (use_p1) {
                 if (slot0_first) {
                     k_stage1_combined_filter<4, 2, S1_FALLBACK_K4, true><<<s1_blocks, 256, s1_smem, e->stream>>>(
-                        cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort);
+                        cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort, e->h_pre);
                 } else {
                     k_stage1_combined_filter<4, 2, S1_FALLBACK_K4, false><<<s1_blocks, 256, s1_smem, e->stream>>>(
-                        cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort);
+                        cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort, e->h_pre);
                 }
             } else {
                 if (slot0_first) {
                     k_stage1_combined_filter<4, 1, S1_FALLBACK_K4, true><<<s1_blocks, 256, s1_smem, e->stream>>>(
-                        cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort);
+                        cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort, e->h_pre);
                 } else {
                     k_stage1_combined_filter<4, 1, S1_FALLBACK_K4, false><<<s1_blocks, 256, s1_smem, e->stream>>>(
-                        cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort);
+                        cur_start, cur_cnt, uq, d_bytes_first, k_one, e->d_abort, e->h_pre);
                 }
             }
         }
@@ -7233,15 +7480,24 @@ bool comb_verify_strategy_parity(
     // Compute exact CPU reference hits (for sparse modes, filter by exact same (k0, k1, m_all3, c<R1) predicate!)
     int K0_max = 16, K1_max = 16;
     bool use_m3_filter = false;
+    bool use_ov_filter = false;
     bool use_t1_filter = false;
-    uint32_t m3_max = 32u;
+    uint32_t m3_max = 32u, m3_ov_max = 32u, m4_ov_max = 32u;
     if (eff_st == COMB_HYBRID_K4_K2)      { K0_max = 4; K1_max = 2; }
     else if (eff_st == COMB_HYBRID_K3_K2) { K0_max = 3; K1_max = 2; use_m3_filter = true; m3_max = (uint32_t)comb_resolve_ie2_m3_max(e); }
     else if (eff_st == COMB_HYBRID_K4_K1) { K0_max = 4; K1_max = 1; }
     else if (eff_st == COMB_LUT_K2_K2)    { K0_max = 2; K1_max = 2; }
     else if (eff_st == COMB_LUT_K2_K3)    { K0_max = 2; K1_max = 3; use_t1_filter = true; }
-    else if (eff_st == COMB_HYBRID_K3_K3) { K0_max = 3; K1_max = 3; use_t1_filter = true; }
-    else if (eff_st == COMB_HYBRID_K4_K3) { K0_max = 4; K1_max = 3; use_t1_filter = true; }
+    else if (eff_st == COMB_HYBRID_K3_K3) {
+        K0_max = 3; K1_max = 3; use_t1_filter = true; use_ov_filter = true;
+        int o3 = 32, o4 = 32; comb_resolve_hybrid_ov_limits(e, eff_st, &o3, &o4);
+        m3_ov_max = (uint32_t)o3;
+    }
+    else if (eff_st == COMB_HYBRID_K4_K3) {
+        K0_max = 4; K1_max = 3; use_t1_filter = true; use_ov_filter = true;
+        int o3 = 32, o4 = 32; comb_resolve_hybrid_ov_limits(e, eff_st, &o3, &o4);
+        m3_ov_max = (uint32_t)o3; m4_ov_max = (uint32_t)o4;
+    }
     else if (eff_st == COMB_IE3_M0_LUT3)  { K0_max = 3; K1_max = 3; use_m3_filter = true; m3_max = 0u; use_t1_filter = true; }
     else if (eff_st == COMB_LUT_K1_K1)    { K0_max = 1; K1_max = 1; }
     else if (eff_st == COMB_HYBRID_K2_K4) { K0_max = 2; K1_max = 4; }
@@ -7252,7 +7508,7 @@ bool comb_verify_strategy_parity(
     std::vector<uint32_t> d5m0(e->s[0].M);
     CK(cudaMemcpy(bits0.data(), e->s[0].d_act_bits, bits0.size() * 4u, cudaMemcpyDeviceToHost));
     CK(cudaMemcpy(bits1.data(), e->s[1].d_act_bits, bits1.size() * 4u, cudaMemcpyDeviceToHost));
-    if (use_m3_filter) {
+    if (use_m3_filter || use_ov_filter) {
         CK(cudaMemcpy(aid0.data(), e->s[0].d_aid, aid0.size() * 2u, cudaMemcpyDeviceToHost));
         if (e->s[0].M > 0) CK(cudaMemcpy(d5m0.data(), e->s[0].d_d5m, d5m0.size() * 4u, cudaMemcpyDeviceToHost));
     }
@@ -7278,10 +7534,10 @@ bool comb_verify_strategy_parity(
             neb_slot_indices(key, 0, e->s[0].N, idx0);
             neb_slot_indices(key, 1, e->s[1].N, idx1);
             int k0 = 0, k1 = 0;
-            uint32_t r0[3] = {0u, 0u, 0u}, r1[3] = {0u, 0u, 0u};
+            uint32_t r0[4] = {0u, 0u, 0u, 0u}, r1[3] = {0u, 0u, 0u};
             for (int j = 0; j < 16; ++j) {
                 if ((bits0[idx0[j] >> 5] >> (idx0[j] & 31u)) & 1u) {
-                    if (k0 < 3) r0[k0] = idx0[j];
+                    if (k0 < 4) r0[k0] = idx0[j];
                     k0++;
                 }
                 if ((bits1[idx1[j] >> 5] >> (idx1[j] & 31u)) & 1u) {
@@ -7297,6 +7553,18 @@ bool comb_verify_strategy_parity(
             if (use_m3_filter && k0 == 3) {
                 uint32_t m_all3 = d5m0[aid0[r0[0]]] & d5m0[aid0[r0[1]]] & d5m0[aid0[r0[2]]];
                 if (host_popc32(m_all3) > m3_max) continue;
+            }
+            if (use_ov_filter && k0 == 3 && m3_ov_max < 32u) {
+                const uint32_t d0 = d5m0[aid0[r0[0]]], d1 = d5m0[aid0[r0[1]]], d2 = d5m0[aid0[r0[2]]];
+                const uint32_t m_ov = (d0 & d1) | (d0 & d2) | (d1 & d2);
+                if (host_popc32(m_ov) > m3_ov_max) continue;
+            }
+            if (use_ov_filter && k0 == 4 && m4_ov_max < 32u) {
+                const uint32_t d0 = d5m0[aid0[r0[0]]], d1 = d5m0[aid0[r0[1]]], d2 = d5m0[aid0[r0[2]]], d3 = d5m0[aid0[r0[3]]];
+                const uint32_t p0 = d0 ^ d1, a0 = d0 & d1;
+                const uint32_t p1 = d2 ^ d3, a1 = d2 & d3;
+                const uint32_t m_ov = a0 | a1 | (p0 & p1);
+                if (host_popc32(m_ov) > m4_ov_max) continue;
             }
             if (use_t1_filter && k1 == 3) {
                 uint32_t c0 = aid1[r1[0]], c1 = aid1[r1[1]], c2 = aid1[r1[2]];

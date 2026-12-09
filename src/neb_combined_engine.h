@@ -62,6 +62,12 @@ CombinedStrategy comb_resolve_strategy(CombinedEngine *e, CombinedStrategy reque
 void comb_set_ie2_m3_max(CombinedEngine *e, int m3_max);
 int  comb_resolve_ie2_m3_max(const CombinedEngine *e);
 
+// Phase 14B: Per-block empirical knapsack m_ov pruning thresholds for HYBRID_K3_K3 / HYBRID_K4_K3.
+//   m*_ov_max < 0     : auto-tune via empirical d_d5m PMF knapsack sweep (default)
+//   0 <= m*_ov_max <= 32 : explicit popc(m_ov) cap (32 = keep all candidates)
+void comb_set_hybrid_ov_limits(CombinedEngine *e, int m3_ov_max, int m4_ov_max);
+void comb_resolve_hybrid_ov_limits(const CombinedEngine *e, CombinedStrategy st, int *out_m3_ov_max, int *out_m4_ov_max);
+
 // Upload 80-byte header precomputation + 32-byte LE target to GPU constant memory.
 void comb_set_job(CombinedEngine *e, const uint8_t header80[80], const uint8_t target_le[32]);
 
