@@ -159,54 +159,54 @@ class GpuProfile:
 
 
 GPU_PROFILES: Dict[str, GpuProfile] = {
-    # --- RTX 20-Series (Turing sm_75; calibrated to Clore P6c 2080 Ti = 82.9 MH/s NEB (+4.9%), 45.55 TH/s pqhop) ---
+    # --- RTX 20-Series (Turing sm_75; calibrated to Clore P7 2080 Ti = 86.1 MH/s NEB (+3.9%), 45.55 TH/s pqhop) ---
     "2060": GpuProfile(
-        name="2060", arch="sm_75", pearl_th=46.5, neb_mh=33.6, prefork_neb_mh=31.0,
+        name="2060", arch="sm_75", pearl_th=46.5, neb_mh=34.9, prefork_neb_mh=31.0,
         power_delta_w=0.0, pqhop_power_delta_w=0.0, pqhop_th=19.2,
         sm=30, l2_mb=3.0, vram_gb=6, supports_fp8=False,
         notes="RTX 2060 6G (30 SM, 3MB L2, 6GB G6, no native FP8 TC)",
     ),
     "2060_12g": GpuProfile(
-        name="2060_12g", arch="sm_75", pearl_th=52.5, neb_mh=38.0, prefork_neb_mh=35.0,
+        name="2060_12g", arch="sm_75", pearl_th=52.5, neb_mh=39.5, prefork_neb_mh=35.0,
         power_delta_w=0.0, pqhop_power_delta_w=0.0, pqhop_th=21.8,
         sm=34, l2_mb=3.0, vram_gb=12, supports_fp8=False,
         notes="RTX 2060 12G (34 SM, 3MB L2, 12GB G6, no native FP8 TC)",
     ),
     "2060s": GpuProfile(
-        name="2060s", arch="sm_75", pearl_th=53.0, neb_mh=40.7, prefork_neb_mh=37.0,
+        name="2060s", arch="sm_75", pearl_th=53.0, neb_mh=42.3, prefork_neb_mh=37.0,
         power_delta_w=0.0, pqhop_power_delta_w=0.0, pqhop_th=22.8,
         sm=34, l2_mb=4.0, vram_gb=8, supports_fp8=False,
         notes="RTX 2060 SUPER (34 SM, 4MB L2, 8GB G6, no native FP8 TC)",
     ),
     "2070": GpuProfile(
-        name="2070", arch="sm_75", pearl_th=56.0, neb_mh=43.2, prefork_neb_mh=39.0,
+        name="2070", arch="sm_75", pearl_th=56.0, neb_mh=44.9, prefork_neb_mh=39.0,
         power_delta_w=0.0, pqhop_power_delta_w=0.0, pqhop_th=24.1,
         sm=36, l2_mb=4.0, vram_gb=8, supports_fp8=False,
         notes="RTX 2070 (36 SM, 4MB L2, 8GB G6, no native FP8 TC)",
     ),
     "2070s": GpuProfile(
-        name="2070s", arch="sm_75", pearl_th=63.0, neb_mh=48.5, prefork_neb_mh=44.0,
+        name="2070s", arch="sm_75", pearl_th=63.0, neb_mh=50.4, prefork_neb_mh=44.0,
         power_delta_w=0.0, pqhop_power_delta_w=0.0, pqhop_th=26.8,
         sm=40, l2_mb=4.0, vram_gb=8, supports_fp8=False,
         notes="RTX 2070 SUPER (40 SM, 4MB L2, 8GB G6, no native FP8 TC)",
     ),
     "2080": GpuProfile(
-        name="2080", arch="sm_75", pearl_th=72.5, neb_mh=56.1, prefork_neb_mh=50.0,
+        name="2080", arch="sm_75", pearl_th=72.5, neb_mh=58.3, prefork_neb_mh=50.0,
         power_delta_w=0.0, pqhop_power_delta_w=0.0, pqhop_th=30.8,
         sm=46, l2_mb=4.0, vram_gb=8, supports_fp8=False,
         notes="RTX 2080 (46 SM, 4MB L2, 8GB G6, no native FP8 TC)",
     ),
     "2080s": GpuProfile(
-        name="2080s", arch="sm_75", pearl_th=76.5, neb_mh=58.5, prefork_neb_mh=53.0,
+        name="2080s", arch="sm_75", pearl_th=76.5, neb_mh=60.8, prefork_neb_mh=53.0,
         power_delta_w=0.0, pqhop_power_delta_w=0.0, pqhop_th=32.3,
         sm=48, l2_mb=4.0, vram_gb=8, supports_fp8=False,
         notes="RTX 2080 SUPER (48 SM, 4MB L2, 8GB G6, no native FP8 TC)",
     ),
     "2080ti": GpuProfile(
-        name="2080ti", arch="sm_75", pearl_th=105.0, neb_mh=82.9, prefork_neb_mh=75.0,
+        name="2080ti", arch="sm_75", pearl_th=105.0, neb_mh=86.1, prefork_neb_mh=75.0,
         power_delta_w=0.0, pqhop_power_delta_w=0.0, pqhop_th=45.55,
         sm=68, l2_mb=5.5, vram_gb=11, supports_fp8=False,
-        notes="RTX 2080 Ti (68 SM, 5.5MB L2, 11GB G6; Clore P6c verified 82.9 MH/s)",
+        notes="RTX 2080 Ti (68 SM, 5.5MB L2, 11GB G6; Clore P7 verified 86.1 MH/s)",
     ),
     # --- RTX 30-Series (Ampere sm_86) ---
     "3060_12g": GpuProfile(
@@ -269,118 +269,118 @@ GPU_PROFILES: Dict[str, GpuProfile] = {
         sm=84, l2_mb=6.0, vram_gb=24, supports_fp8=False,
         notes="RTX 3090 Ti (84 SM, 6MB L2, 24GB G6X, no native FP8 TC)",
     ),
-    # --- RTX 40-Series (Ada Lovelace sm_89; P6c +4.4% calibration) ---
+    # --- RTX 40-Series (Ada Lovelace sm_89; P7 +14.9% calibration) ---
     "4060": GpuProfile(
-        name="4060", arch="sm_89", pearl_th=61.8, neb_mh=48.8, prefork_neb_mh=28.8,
+        name="4060", arch="sm_89", pearl_th=61.8, neb_mh=56.1, prefork_neb_mh=28.8,
         power_delta_w=-10.0, pqhop_power_delta_w=-15.0, pqhop_th=53.3,
         sm=24, l2_mb=24.0, vram_gb=8, supports_fp8=False,
         notes="RTX 4060 (24 SM, 24MB L2, 8GB G6)",
     ),
     "4060ti": GpuProfile(
-        name="4060ti", arch="sm_89", pearl_th=89.5, neb_mh=74.5, prefork_neb_mh=44.1,
+        name="4060ti", arch="sm_89", pearl_th=89.5, neb_mh=85.6, prefork_neb_mh=44.1,
         power_delta_w=-12.0, pqhop_power_delta_w=-20.0, pqhop_th=77.1,
         sm=34, l2_mb=32.0, vram_gb=8, supports_fp8=False,
         notes="RTX 4060 Ti 8G (34 SM, 32MB L2, 8GB G6)",
     ),
     "4060ti16g": GpuProfile(
-        name="4060ti16g", arch="sm_89", pearl_th=89.5, neb_mh=74.5, prefork_neb_mh=44.1,
+        name="4060ti16g", arch="sm_89", pearl_th=89.5, neb_mh=85.6, prefork_neb_mh=44.1,
         power_delta_w=-12.0, pqhop_power_delta_w=-20.0, pqhop_th=77.1,
         sm=34, l2_mb=32.0, vram_gb=16, supports_fp8=False,
         notes="RTX 4060 Ti 16G (34 SM, 32MB L2, 16GB G6)",
     ),
     "4070": GpuProfile(
-        name="4070", arch="sm_89", pearl_th=121.5, neb_mh=106.0, prefork_neb_mh=62.6,
+        name="4070", arch="sm_89", pearl_th=121.5, neb_mh=121.8, prefork_neb_mh=62.6,
         power_delta_w=-15.0, pqhop_power_delta_w=-25.0, pqhop_th=104.7,
         sm=46, l2_mb=36.0, vram_gb=12, supports_fp8=False,
         notes="RTX 4070 (46 SM, 36MB L2, 12GB G6X)",
     ),
     "4070s": GpuProfile(
-        name="4070s", arch="sm_89", pearl_th=148.4, neb_mh=133.4, prefork_neb_mh=78.9,
+        name="4070s", arch="sm_89", pearl_th=148.4, neb_mh=153.2, prefork_neb_mh=78.9,
         power_delta_w=-15.0, pqhop_power_delta_w=-28.0, pqhop_th=127.9,
         sm=56, l2_mb=48.0, vram_gb=12, supports_fp8=False,
         notes="RTX 4070 SUPER (56 SM, 48MB L2, 12GB G6X)",
     ),
     "4070ti": GpuProfile(
-        name="4070ti", arch="sm_89", pearl_th=161.8, neb_mh=145.4, prefork_neb_mh=86.0,
+        name="4070ti", arch="sm_89", pearl_th=161.8, neb_mh=167.0, prefork_neb_mh=86.0,
         power_delta_w=-18.0, pqhop_power_delta_w=-32.0, pqhop_th=139.5,
         sm=60, l2_mb=48.0, vram_gb=12, supports_fp8=False,
         notes="RTX 4070 Ti (60 SM, 48MB L2, 12GB G6X)",
     ),
     "4070tis": GpuProfile(
-        name="4070tis", arch="sm_89", pearl_th=177.4, neb_mh=158.9, prefork_neb_mh=93.9,
+        name="4070tis", arch="sm_89", pearl_th=177.4, neb_mh=182.5, prefork_neb_mh=93.9,
         power_delta_w=-18.0, pqhop_power_delta_w=-32.0, pqhop_th=152.9,
         sm=66, l2_mb=48.0, vram_gb=16, supports_fp8=False,
         notes="RTX 4070 Ti SUPER (66 SM, 48MB L2, 16GB G6X)",
     ),
     "4080": GpuProfile(
-        name="4080", arch="sm_89", pearl_th=202.8, neb_mh=183.5, prefork_neb_mh=108.5,
+        name="4080", arch="sm_89", pearl_th=202.8, neb_mh=210.8, prefork_neb_mh=108.5,
         power_delta_w=-20.0, pqhop_power_delta_w=-38.0, pqhop_th=174.8,
         sm=76, l2_mb=64.0, vram_gb=16, supports_fp8=False,
         notes="RTX 4080 (76 SM, 64MB L2, 16GB G6X)",
     ),
     "4080s": GpuProfile(
-        name="4080s", arch="sm_89", pearl_th=215.0, neb_mh=194.6, prefork_neb_mh=115.0,
+        name="4080s", arch="sm_89", pearl_th=215.0, neb_mh=223.5, prefork_neb_mh=115.0,
         power_delta_w=-20.0, pqhop_power_delta_w=-38.0, pqhop_th=185.3,
         sm=80, l2_mb=64.0, vram_gb=16, supports_fp8=False,
         notes="RTX 4080 SUPER (80 SM, 64MB L2, 16GB G6X)",
     ),
     "4090": GpuProfile(
-        name="4090", arch="sm_89", pearl_th=334.5, neb_mh=312.8, prefork_neb_mh=184.9,
+        name="4090", arch="sm_89", pearl_th=334.5, neb_mh=359.3, prefork_neb_mh=184.9,
         power_delta_w=-30.0, pqhop_power_delta_w=-55.0, pqhop_th=288.3,
         sm=128, l2_mb=72.0, vram_gb=24, supports_fp8=False,
         notes="RTX 4090 (128 SM, 72MB L2, 24GB G6X)",
     ),
     "4090d": GpuProfile(
-        name="4090d", arch="sm_89", pearl_th=283.1, neb_mh=261.2, prefork_neb_mh=154.4,
+        name="4090d", arch="sm_89", pearl_th=283.1, neb_mh=300.0, prefork_neb_mh=154.4,
         power_delta_w=-25.0, pqhop_power_delta_w=-45.0, pqhop_th=244.0,
         sm=114, l2_mb=72.0, vram_gb=24, supports_fp8=False,
         notes="RTX 4090 D (114 SM, 72MB L2, 24GB G6X, 425W PL)",
     ),
-    # --- RTX 50-Series (Blackwell sm_120; calibrated to P6c RTX 5070 Ti = 219.9 MH/s NEB (+4.4%), ~200 TH/s Peak / 192.4 TH/s pqhop) ---
+    # --- RTX 50-Series (Blackwell sm_120; calibrated to P7 RTX 5070 Ti = 252.6 MH/s NEB (+14.9%), ~200 TH/s Peak / 192.4 TH/s pqhop) ---
     "5060": GpuProfile(
-        name="5060", arch="sm_120", pearl_th=86.9, neb_mh=91.0, prefork_neb_mh=53.8,
+        name="5060", arch="sm_120", pearl_th=86.9, neb_mh=104.5, prefork_neb_mh=53.8,
         power_delta_w=-10.0, pqhop_power_delta_w=-18.0, pqhop_th=83.6,
         sm=30, l2_mb=32.0, vram_gb=8, supports_fp8=True,
         notes="RTX 5060 (30 SM, 32MB L2, 8GB G7; 2x FP8 V4)",
     ),
     "5060ti": GpuProfile(
-        name="5060ti", arch="sm_120", pearl_th=105.6, neb_mh=110.8, prefork_neb_mh=65.5,
+        name="5060ti", arch="sm_120", pearl_th=105.6, neb_mh=127.3, prefork_neb_mh=65.5,
         power_delta_w=-12.0, pqhop_power_delta_w=-22.0, pqhop_th=101.6,
         sm=36, l2_mb=32.0, vram_gb=8, supports_fp8=True,
         notes="RTX 5060 Ti 8G (36 SM, 32MB L2, 8GB G7; 2x FP8 V4)",
     ),
     "5060ti16g": GpuProfile(
-        name="5060ti16g", arch="sm_120", pearl_th=105.6, neb_mh=110.8, prefork_neb_mh=65.5,
+        name="5060ti16g", arch="sm_120", pearl_th=105.6, neb_mh=127.3, prefork_neb_mh=65.5,
         power_delta_w=-12.0, pqhop_power_delta_w=-22.0, pqhop_th=101.6,
         sm=36, l2_mb=32.0, vram_gb=16, supports_fp8=True,
         notes="RTX 5060 Ti 16G (36 SM, 32MB L2, 16GB G7; 2x FP8 V4)",
     ),
     "5070": GpuProfile(
-        name="5070", arch="sm_120", pearl_th=139.9, neb_mh=154.4, prefork_neb_mh=91.3,
+        name="5070", arch="sm_120", pearl_th=139.9, neb_mh=177.3, prefork_neb_mh=91.3,
         power_delta_w=-16.0, pqhop_power_delta_w=-28.0, pqhop_th=134.6,
         sm=48, l2_mb=48.0, vram_gb=12, supports_fp8=True,
         notes="RTX 5070 (48 SM, 48MB L2, 12GB G7; 2x FP8 V4)",
     ),
     "5070ti": GpuProfile(
-        name="5070ti", arch="sm_120", pearl_th=200.0, neb_mh=219.9, prefork_neb_mh=130.0,
+        name="5070ti", arch="sm_120", pearl_th=200.0, neb_mh=252.6, prefork_neb_mh=130.0,
         power_delta_w=-20.0, pqhop_power_delta_w=-35.0, pqhop_th=192.4,
         sm=70, l2_mb=48.0, vram_gb=16, supports_fp8=True,
-        notes="RTX 5070 Ti (70 SM, 48MB L2, 16GB G7; P6c verified 219.9 MH/s, ~200 TH/s Peak / 192.4 TH/s pqhop)",
+        notes="RTX 5070 Ti (70 SM, 48MB L2, 16GB G7; P7 verified 252.6 MH/s, ~200 TH/s Peak / 192.4 TH/s pqhop)",
     ),
     "5080": GpuProfile(
-        name="5080", arch="sm_120", pearl_th=248.1, neb_mh=276.4, prefork_neb_mh=163.4,
+        name="5080", arch="sm_120", pearl_th=248.1, neb_mh=317.5, prefork_neb_mh=163.4,
         power_delta_w=-24.0, pqhop_power_delta_w=-42.0, pqhop_th=238.6,
         sm=84, l2_mb=64.0, vram_gb=16, supports_fp8=True,
         notes="RTX 5080 (84 SM, 64MB L2, 16GB G7; 2x FP8 V4)",
     ),
     "5090": GpuProfile(
-        name="5090", arch="sm_120", pearl_th=448.2, neb_mh=535.6, prefork_neb_mh=316.5,
+        name="5090", arch="sm_120", pearl_th=448.2, neb_mh=615.2, prefork_neb_mh=316.5,
         power_delta_w=-40.0, pqhop_power_delta_w=-70.0, pqhop_th=431.2,
         sm=170, l2_mb=96.0, vram_gb=32, supports_fp8=True,
         notes="RTX 5090 (170 SM, 96MB L2, 32GB G7; 2x FP8 V4)",
     ),
     "5090d": GpuProfile(
-        name="5090d", arch="sm_120", pearl_th=318.2, neb_mh=526.3, prefork_neb_mh=311.0,
+        name="5090d", arch="sm_120", pearl_th=318.2, neb_mh=604.5, prefork_neb_mh=311.0,
         power_delta_w=-20.0, pqhop_power_delta_w=-35.0, pqhop_th=306.1,
         sm=170, l2_mb=96.0, vram_gb=32, supports_fp8=True,
         notes="RTX 5090 D / v2 (170 SM, 96MB L2, 32/24GB G7; export-capped TC on Pearl, full NEB)",
@@ -538,7 +538,7 @@ class GuardConfig:
     gpu_profile: str = "5070ti"
     gpu_id: int = 0
     pearl_th: float = 200.0
-    neb_mh: float = 219.9
+    neb_mh: float = 252.6
     prefork_neb_mh: float = 130.0
     power_delta_w: float = -20.0
     auto_detected_gpu: str = ""
