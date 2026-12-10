@@ -58,6 +58,7 @@ if ([string]::IsNullOrWhiteSpace($NebMiner)) {
 
 $ScriptSelf = $PSCommandPath
 $ConfigJson = Join-Path $BaseDir "smart_dual_config.json"
+$VbsLauncher = Join-Path $BaseDir "smart_dual_hidden.vbs"
 $WatchdogLog = Join-Path $BaseDir "smart_dual_watchdog.log"
 $PeakLog = Join-Path $BaseDir "peak_live.log"
 $NebLog = Join-Path $BaseDir "neb_smart_live.log"
@@ -76,6 +77,7 @@ if ($UninstallWatchdog) {
     try {
         schtasks.exe /Delete /TN "$TaskName" /F 2>$null | Out-Null
         Remove-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name $TaskName -ErrorAction SilentlyContinue
+        Remove-Item -Path $VbsLauncher -Force -ErrorAction SilentlyContinue
         Write-WLog "Uninstalled Scheduled Task '$TaskName' and HKCU Run entry"
     } catch {
         Write-WLog "WARN uninstall task failed: $_"
@@ -100,8 +102,13 @@ if ($InstallWatchdog) {
         ExitEdge = $ExitEdge
     }
     [System.IO.File]::WriteAllText($ConfigJson, (($cfgObj | ConvertTo-Json -Compress) + "`n"), (New-Object System.Text.UTF8Encoding $false))
-    $fileArg = if ($ScriptSelf -match '\s') { "\`"$ScriptSelf\`"" } else { $ScriptSelf }
-    $trCmd = "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File $fileArg"
+    $vbsLines = @(
+        'Set sh = CreateObject("WScript.Shell")',
+        ('sh.Run "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""' + $ScriptSelf + '""", 0, False')
+    ) -join "`r`n"
+    [System.IO.File]::WriteAllText($VbsLauncher, $vbsLines + "`r`n", (New-Object System.Text.UTF8Encoding $false))
+    $vbsArg = if ($VbsLauncher -match '\s') { "`"$VbsLauncher`"" } else { $VbsLauncher }
+    $trCmd = "wscript.exe //B //NoLogo $vbsArg"
     try {
         $regRun = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
         if (-not (Test-Path $regRun)) { New-Item -Path $regRun -Force | Out-Null }
@@ -115,7 +122,7 @@ if ($InstallWatchdog) {
         $stSet = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Seconds 0) -MultipleInstances IgnoreNew
         Set-ScheduledTask -TaskName $TaskName -Settings $stSet -ErrorAction SilentlyContinue | Out-Null
     } catch {}
-    Write-WLog "Registered Scheduled Task '$TaskName' (5-min watchdog + HKCU Run logon, Hidden, non-admin)"
+    Write-WLog "Registered Scheduled Task '$TaskName' (5-min watchdog + HKCU Run logon via wscript.exe silent VBS, non-admin)"
     & schtasks.exe /Run /TN "$TaskName" | Out-Null
     Write-WLog "Triggered Scheduled Task '$TaskName'"
     exit 0
@@ -322,7 +329,17 @@ function Ensure-PeakMiner {
         "-a", "$ApiPort", "--api-key", $ApiKey, "--api-control", "pause",
         "-f", $PeakLog
     )
-    $p = Start-Process -FilePath $PearlMiner -ArgumentList $args -WorkingDirectory $BaseDir -WindowStyle Hidden -PassThru
+    $argStr = ($args | ForEach-Object {
+        $s = [string]$_
+        if ($s -match '[\s"]') { '"' + ($s -replace '"', '\"') + '"' } else { $s }
+    }) -join ' '
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $PearlMiner
+    $psi.Arguments = $argStr
+    $psi.WorkingDirectory = $BaseDir
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $p = [System.Diagnostics.Process]::Start($psi)
     $ProcRef.Value = $p
     Write-WLog "Started PeakMiner pid=$($p.Id) on GPU $GpuId (API=127.0.0.1:$ApiPort, --api-control pause)"
 }

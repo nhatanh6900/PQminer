@@ -2578,7 +2578,7 @@ static __device__ __forceinline__ CandJob c_stage1_eval_cand(
     uint32_t k_one)
 {
     uint32_t key[8];
-    c_b3_header_key_fma(c_pre, nonce, key, k_one);
+    c_b3_header_key_s1(c_pre, nonce, key, k_one);
 
     uint32_t r0 = 0u, r1 = 0u, r2 = 0u, r3 = 0u;
     uint32_t k0 = 0u, k1 = 0u;
@@ -2767,7 +2767,7 @@ static __device__ __forceinline__ CandJob c_stage1_eval_cand(
                 #pragma unroll
                 for (int j = 0; j < 8; ++j) dig1[j] = __ldg(&c_s1.d_single1[(size_t)c0 * 8u + j]);
             }
-            if (c_b3_combined_le_fast(dig0, dig1, key, k_one)) {
+            if (c_b3_combined_le_fast_s1(dig0, dig1, key, k_one)) {
                 c_record_hit(nonce, c_s1.d_hits[qidx], c_s1.max_hits);
             }
         }
@@ -2804,7 +2804,7 @@ static __device__ __forceinline__ CandJob c_stage1_eval_cand(
             } else {
                 c_ld_pair0_32B_p5(&c_s1.d_triple1[neb_triple_idx(c0, c1, c2) * 8ull], dig1);
             }
-            if (c_b3_combined_le_fast(dig0, dig1, key, k_one)) {
+            if (c_b3_combined_le_fast_s1(dig0, dig1, key, k_one)) {
                 c_record_hit(nonce, c_s1.d_hits[qidx], c_s1.max_hits);
             }
         }
@@ -3324,7 +3324,7 @@ __global__ void __launch_bounds__(256, 4) k_stage2_ie3_m0_thread(
 
     uint32_t key[8];
     c_b3_header_key_s1(c_pre, job.nonce, key, k_one);
-    if (c_b3_combined_le_fast_fma(d0, d1, key, k_one)) {
+    if (c_b3_combined_le_fast_s1(d0, d1, key, k_one)) {
         c_record_hit(job.nonce, d_hits, max_hits);
     }
 }
@@ -3399,8 +3399,8 @@ __global__ void __launch_bounds__(256, 4) k_stage2_lut_eval(
         c_ld_pair0_32B_p5(&d_triple1[neb_triple_idx(a, b, c) * 8ull], d1);
     }
 
-    c_b3_header_key_fma(c_pre, job.nonce, key, k_one);
-    if (c_b3_combined_le_fast(d0, d1, key, k_one)) {
+    c_b3_header_key_s1(c_pre, job.nonce, key, k_one);
+    if (c_b3_combined_le_fast_s1(d0, d1, key, k_one)) {
         c_record_hit(job.nonce, d_hits, max_hits);
     }
 }
@@ -3924,10 +3924,17 @@ __global__ void __launch_bounds__(256, 4) k_stage2_hybrid_p6_sm120(
                 }
             }
             if constexpr (!ALLOW_TRIPLE_LUT) (void)d_triple_lut;
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 1200)
+            c_b3_header_key_s1(c_pre, nonce, key, k_one);
+            const bool hit = SWAP_SLOTS
+                ? c_b3_combined_le_fast_s1(d_lu, d_ev, key, k_one)
+                : c_b3_combined_le_fast_s1(d_ev, d_lu, key, k_one);
+#else
             c_b3_header_key_fma(c_pre, nonce, key, k_one);
             const bool hit = SWAP_SLOTS
                 ? c_b3_combined_le_fast(d_lu, d_ev, key, k_one)
                 : c_b3_combined_le_fast(d_ev, d_lu, key, k_one);
+#endif
             if (hit) c_record_hit(nonce, d_hits, max_hits);
         }
         __syncwarp();
@@ -4239,10 +4246,10 @@ __global__ void __launch_bounds__(256, 4) k_stage2_pair_single_k3_sm120(
                     d_lu[4]=v1.x; d_lu[5]=v1.y; d_lu[6]=v1.z; d_lu[7]=v1.w;
                 }
             }
-            c_b3_header_key_fma(c_pre, nonce, key, k_one);
+            c_b3_header_key_s1(c_pre, nonce, key, k_one);
             const bool hit = SWAP_SLOTS
-                ? c_b3_combined_le_fast(d_lu, d_ev, key, k_one)
-                : c_b3_combined_le_fast(d_ev, d_lu, key, k_one);
+                ? c_b3_combined_le_fast_s1(d_lu, d_ev, key, k_one)
+                : c_b3_combined_le_fast_s1(d_ev, d_lu, key, k_one);
             if (hit) c_record_hit(nonce, d_hits, max_hits);
         }
         __syncwarp();
@@ -4641,10 +4648,17 @@ __global__ void __launch_bounds__(256, 4) k_stage2_hybrid_p6_sm75(
                 }
             }
             if constexpr (!ALLOW_TRIPLE_LUT) (void)d_triple_lut;
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 1200)
+            c_b3_header_key_s1(c_pre, nonce, key, k_one);
+            const bool hit = SWAP_SLOTS
+                ? c_b3_combined_le_fast_s1(d_lu, d_ev, key, k_one)
+                : c_b3_combined_le_fast_s1(d_ev, d_lu, key, k_one);
+#else
             c_b3_header_key_fma(c_pre, nonce, key, k_one);
             const bool hit = SWAP_SLOTS
                 ? c_b3_combined_le_fast(d_lu, d_ev, key, k_one)
                 : c_b3_combined_le_fast(d_ev, d_lu, key, k_one);
+#endif
             if (hit) c_record_hit(nonce, d_hits, max_hits);
         }
         __syncwarp();
@@ -4743,8 +4757,8 @@ __global__ void NEB_K4_WARP_LB k_stage2_hybrid_k4_warp(
                 d1[0]=v0.x; d1[1]=v0.y; d1[2]=v0.z; d1[3]=v0.w;
                 d1[4]=v1.x; d1[5]=v1.y; d1[6]=v1.z; d1[7]=v1.w;
             }
-            c_b3_header_key_fma(c_pre, nonce, key, k_one);
-            if (c_b3_combined_le_fast(d0, d1, key, k_one)) {
+            c_b3_header_key_s1(c_pre, nonce, key, k_one);
+            if (c_b3_combined_le_fast_s1(d0, d1, key, k_one)) {
                 c_record_hit(nonce, d_hits, max_hits);
             }
         }
@@ -5060,8 +5074,8 @@ __global__ void __launch_bounds__(256, 4) k_stage2_ie2_k3_warp(
                 d1[0]=v0.x; d1[1]=v0.y; d1[2]=v0.z; d1[3]=v0.w;
                 d1[4]=v1.x; d1[5]=v1.y; d1[6]=v1.z; d1[7]=v1.w;
             }
-            c_b3_header_key_fma(c_pre, nonce, key, k_one);
-            if (c_b3_combined_le_fast(d0, d1, key, k_one)) {
+            c_b3_header_key_s1(c_pre, nonce, key, k_one);
+            if (c_b3_combined_le_fast_s1(d0, d1, key, k_one)) {
                 c_record_hit(nonce, d_hits, max_hits);
             }
         }

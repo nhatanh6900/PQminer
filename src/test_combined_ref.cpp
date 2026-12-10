@@ -225,9 +225,11 @@ static bool extract_json_str(const std::string &j, const char *key, std::string 
 
 int main(int argc, char **argv) {
     bool do_bench = false;
+    bool bench_only = false;
     std::vector<const char *> pos_args;
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--bench") == 0) do_bench = true;
+        else if (strcmp(argv[i], "--bench-only") == 0) { do_bench = true; bench_only = true; }
         else pos_args.push_back(argv[i]);
     }
     const char *vec_path  = (pos_args.size() > 0) ? pos_args[0] : "/tmp/combined-ticket.txt";
@@ -235,7 +237,7 @@ int main(int argc, char **argv) {
     const char *mod_path  = (pos_args.size() > 2) ? pos_args[2] : "/root/neb_tess_v2/live_models.json";
     int gpu_id = (pos_args.size() > 3) ? atoi(pos_args[3]) : 0;
 
-    if (!test_official_vectors(vec_path)) return 1;
+    if (!bench_only && !test_official_vectors(vec_path)) return 1;
 
     // Load live mainnet models
     FILE *fm = fopen(mod_path, "rb");
@@ -255,7 +257,13 @@ int main(int argc, char **argv) {
         if (!hex_to_bytes(wh_h, wh[s], 32) || !hex_to_bytes(w_h, packed[s], 13000)) return 1;
     }
 
-    CombinedEngine *eng = comb_create(ds_path, gpu_id);
+    uint8_t hdr[80];
+    for (int i = 0; i < 80; ++i) hdr[i] = (uint8_t)(i * 37 + 11);
+    uint32_t M0 = 0, M1 = 0;
+    CombinedEngine *eng = nullptr;
+
+    if (!bench_only) {
+    eng = comb_create(ds_path, gpu_id);
     if (!eng) return 1;
 
     uint8_t ds_hash_eng[32], ds_hash_ref[32];
@@ -264,7 +272,6 @@ int main(int argc, char **argv) {
         return 2;
     }
 
-    uint32_t M0 = 0, M1 = 0;
     double ms0 = comb_build_slot_gpu(eng, 0, packed[0], wh[0], true, &M0);
     double ms1 = comb_build_slot_gpu(eng, 1, packed[1], wh[1], true, &M1);
     const uint32_t cpu_M0 = comb_count_active_cpu(eng, 0, packed[0]);
@@ -278,9 +285,6 @@ int main(int argc, char **argv) {
     }
     if (!comb_verify_slot_grad_parity(eng, 0, packed[0])) return 2;
     if (!comb_verify_slot_grad_parity(eng, 1, packed[1])) return 2;
-
-    uint8_t hdr[80];
-    for (int i = 0; i < 80; ++i) hdr[i] = (uint8_t)(i * 37 + 11);
 
     // Test 3: Explicit edge-case nonces (k=0,1,2-dup,3-normal,3-dup,3-m_all3==0,4,>=5,wraparound,Cross-L k1=3/4)
     printf("[TEST3] Scanning for edge-case nonces (k=0, 1, 2-dup, 3-ie2, 3-dup, 3-m0, 4, k1=3/4, >=5, wraparound)...\n");
@@ -641,6 +645,7 @@ int main(int argc, char **argv) {
     }
 
     printf("\nALL VERIFICATION TESTS PASSED 100%% BIT-EXACT!\n");
+    }
 
     if (do_bench) {
         eng = comb_create(ds_path, gpu_id);
