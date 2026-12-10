@@ -1878,11 +1878,11 @@ static int run_combined_bench(const char *dataset_path, const char *models_json_
     // 2) Bit-exact combined-ticket parity on EVERY strategy
     uint8_t hdr[80];
     for (int i = 0; i < 80; ++i) hdr[i] = (uint8_t)(i * 37 + 11);
-    const CombinedStrategy strats[12] = {
-        COMB_HONEST, COMB_HYBRID_K4_K1, COMB_HYBRID_K4_K2, COMB_CROSS_L, COMB_HYBRID_K2_K4, COMB_HYBRID_K3_K2, COMB_LUT_K1_K1, COMB_LUT_K2_K2, COMB_LUT_K2_K3, COMB_HYBRID_K3_K3, COMB_HYBRID_K4_K3, COMB_IE3_M0_LUT3
+    const CombinedStrategy strats[13] = {
+        COMB_HONEST, COMB_HYBRID_K4_K1, COMB_HYBRID_K4_K2, COMB_CROSS_L, COMB_HYBRID_K2_K4, COMB_HYBRID_K3_K2, COMB_LUT_K1_K1, COMB_LUT_K2_K2, COMB_LUT_K2_K3, COMB_HYBRID_K3_K3, COMB_HYBRID_K4_K3, COMB_CROSS_43, COMB_IE3_M0_LUT3
     };
-    const uint32_t p_counts[12] = { 2048u, 16384u, 16384u, 16384u, 16384u, 16384u, 65536u, 32768u, 32768u, 32768u, 16384u, 32768u };
-    for (int i = 0; i < 12; ++i) {
+    const uint32_t p_counts[13] = { 2048u, 16384u, 16384u, 16384u, 16384u, 16384u, 65536u, 32768u, 32768u, 32768u, 16384u, 16384u, 32768u };
+    for (int i = 0; i < 13; ++i) {
         if (strats[i] == COMB_CROSS_L) {
             double p0_ms = comb_build_slot_gpu(eng, 0, packed[0], wh[0], true, &M0);
             printf("[BUILD] Optional Slot0 D_PAIR0 (M0=%u): %.2f ms\n", M0, p0_ms);
@@ -1900,9 +1900,9 @@ static int run_combined_bench(const char *dataset_path, const char *models_json_
     comb_set_job(eng, hdr, hard_tgt);
     comb_set_abort(eng, 0u);
 
-    const uint32_t b_sizes[12] = { 1048576u, 33554432u, 134217728u, 134217728u, 33554432u, 33554432u, 268435456u, 33554432u, 268435456u, 67108864u, 67108864u, 134217728u };
+    const uint32_t b_sizes[13] = { 1048576u, 33554432u, 134217728u, 134217728u, 33554432u, 33554432u, 268435456u, 33554432u, 268435456u, 67108864u, 67108864u, 67108864u, 134217728u };
     printf("\n=== RTX GPU COMBINED-TICKET BENCHMARK (Mainnet Live Models M0=%u M1=%u) ===\n", M0, M1);
-    for (int i = 0; i < 12; ++i) {
+    for (int i = 0; i < 13; ++i) {
         std::vector<uint32_t> hits;
         uint64_t ev = 0;
         // Warmup
@@ -2444,12 +2444,13 @@ int main(int argc, char **argv) {
                                   active_strat == COMB_LUT_K2_K2    || active_strat == COMB_CROSS_L ||
                                   active_strat == COMB_HYBRID_K2_K4 || active_strat == COMB_LUT_K2_K3 ||
                                   active_strat == COMB_HYBRID_K3_K3 || active_strat == COMB_HYBRID_K4_K3 ||
-                                  active_strat == COMB_IE3_M0_LUT3);
+                                  active_strat == COMB_CROSS_43     || active_strat == COMB_IE3_M0_LUT3);
             const bool need_p1 = (active_strat == COMB_HYBRID_K4_K2 || active_strat == COMB_HYBRID_K3_K2 ||
                                   active_strat == COMB_LUT_K2_K2    || active_strat == COMB_CROSS_L ||
                                   active_strat == COMB_HYBRID_K2_K4 || active_strat == COMB_LUT_K2_K3 ||
                                   active_strat == COMB_HYBRID_K3_K3 || active_strat == COMB_HYBRID_K4_K3 ||
-                                  active_strat == COMB_IE3_M0_LUT3 || active_strat == COMB_HONEST);
+                                  active_strat == COMB_CROSS_43     || active_strat == COMB_IE3_M0_LUT3 ||
+                                  active_strat == COMB_HONEST);
             if (need_p0) {
                 double p0 = comb_build_slot_gpu(eng, 0, packed0, job.wh_comb[0], true, &M0);
                 if (p0 < 0.0) { yield_on_build_fail("comb_build_slot_gpu(slot0 pair)", p0); continue; }
@@ -2488,6 +2489,7 @@ int main(int argc, char **argv) {
                 case COMB_LUT_K2_K3:    batch = 268435456u; break;
                 case COMB_HYBRID_K3_K3: batch = 67108864u; break;
                 case COMB_HYBRID_K4_K3: batch = 67108864u; break;
+                case COMB_CROSS_43:     batch = 67108864u; break;
                 case COMB_IE3_M0_LUT3:  batch = 134217728u; break;
                 case COMB_LUT_K1_K1:    batch = 268435456u; break;
                 default:                batch = 33554432u; break;
