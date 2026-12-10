@@ -1,86 +1,67 @@
 {
     "schema":  "pqminer.release.v1",
-    "tag":  "v4.7.1-gpg-ab",
-    "title":  "PQminer v4.7.1-gpg-ab — GPG Release Signing, Smart Dual Fixes \u0026 3h A/B",
-    "code_commit":  "256d8c778556c163f34431f760141fb82d17f250012d155a0c159db351d23609",
-    "published_at":  "2026-12-10T10:35:21Z",
+    "tag":  "v4.8.0",
+    "title":  "PQminer v4.8.0 — +15.85% Light-Block lut23 IMAD Stage-1, Rolled ChaCha8 \u0026 8GB R1 Unlock",
+    "code_commit":  "4e20e44d1c737179135c41bc37d29af7d1ed401b63d87093cc817e9b2d7b8d9a",
+    "published_at":  "2026-12-10T16:41:51Z",
     "fork_height":  30420,
     "default_elec_usd_kwh":  0,
     "gpu_profiles_count":  37,
     "gpg_fingerprint":  "FFF244B0A4A2B64F4773F3055A75545D7BB619B6",
     "benchmarks":  {
-                       "ab_3h_clore_110679":  {
-                                                  "gpus":  "2x RTX 5060 Ti (180W PL, 90m+90m crossover)",
-                                                  "pool":  "neb.2miners.com:9494",
-                                                  "pqminer_v4_7_1":  {
-                                                                         "diff_sum_mhs":  211.04,
-                                                                         "pool_hr2_mhs":  241.54,
-                                                                         "avg_w":  73.1,
-                                                                         "mhw":  2.887,
-                                                                         "accepted":  1288,
-                                                                         "rejected":  5,
-                                                                         "reject_pct":  0.387
-                                                                     },
-                                                  "suprminer_1_9_83":  {
-                                                                           "diff_sum_mhs":  263.03,
-                                                                           "pool_hr2_mhs":  271.67,
-                                                                           "avg_w":  89.38,
-                                                                           "mhw":  2.943,
-                                                                           "accepted_pool":  1277,
-                                                                           "accepted_log":  1278,
-                                                                           "rejected":  3,
-                                                                           "reject_pct":  0.234
-                                                                       }
-                                              },
-                       "rtx_5070_ti_heavy_bench":  {
-                                                       "M0":  5352,
-                                                       "M1":  1346,
-                                                       "hybrid43_mhs":  257.19,
-                                                       "hybrid33_mhs":  252.68,
-                                                       "lut23_mhs":  164.51
-                                                   },
-                       "rtx_5070_ti_light_bench":  {
-                                                       "M0":  4116,
-                                                       "M1":  996,
-                                                       "lut23_mhs":  790.62
-                                                   }
+                       "hot_spill_bytes":  0,
+                       "bit_exact":  true,
+                       "sm_arches":  [
+                                         "sm_75",
+                                         "sm_86",
+                                         "sm_89",
+                                         "sm_120"
+                                     ],
+                       "rtx5070ti_heavy_hybrid43_mhs":  292.89,
+                       "rtx5070ti_light_lut23_peak_mhs":  936.387,
+                       "rtx5060ti_light_lut23_mhs":  415.676,
+                       "gain_vs_v471_pct":  15.85,
+                       "exp_id":  "exp_018c",
+                       "rtx5070ti_light_lut23_mhs":  915.966,
+                       "rtx5070ti_gmean_mhs":  470.534,
+                       "based_on":  "exp_016_local"
                    },
     "auto_update_cmd":  "curl -fsSL https://raw.githubusercontent.com/nhatanh6900/PQminer/main/scripts/auto_update.sh | bash -s -- --apply",
     "auto_update_cmd_linux":  "curl -fsSL https://raw.githubusercontent.com/nhatanh6900/PQminer/main/scripts/auto_update.sh | bash -s -- --apply",
     "auto_update_cmd_win":  "irm https://raw.githubusercontent.com/nhatanh6900/PQminer/main/scripts/auto_update.ps1 -OutFile auto_update.ps1; powershell -ExecutionPolicy Bypass -File .\\auto_update.ps1 -Apply",
-    "hiveos_custom_url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.7.1-gpg-ab/PQminer-Release-v4.7.1-gpg-ab-HiveOS.tar.gz",
+    "hiveos_custom_url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.8.0/PQminer-Release-v4.8.0-HiveOS.tar.gz",
     "assets":  {
                    "linux_x64":  {
-                                     "name":  "PQminer-Release-v4.7.1-gpg-ab-Linux-x64.tar.gz",
-                                     "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.7.1-gpg-ab/PQminer-Release-v4.7.1-gpg-ab-Linux-x64.tar.gz",
-                                     "sha256":  "c5eb684fb016ce07c5b7d1a0550640fbf0275e4b6681f4e0940b5c3795465296",
-                                     "size":  6732075
+                                     "name":  "PQminer-Release-v4.8.0-Linux-x64.tar.gz",
+                                     "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.8.0/PQminer-Release-v4.8.0-Linux-x64.tar.gz",
+                                     "sha256":  "1960b7c62cfec7b61c086c50c0ec2b84f14f9058912192d0afb75a2e7f556834",
+                                     "size":  6717156
                                  },
                    "hiveos":  {
-                                  "name":  "PQminer-Release-v4.7.1-gpg-ab-HiveOS.tar.gz",
-                                  "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.7.1-gpg-ab/PQminer-Release-v4.7.1-gpg-ab-HiveOS.tar.gz",
-                                  "sha256":  "2e7264475a88ec7b1b27453368d67561425809773c69cc0ba208cb0e4e0081a7",
-                                  "size":  6723612
+                                  "name":  "PQminer-Release-v4.8.0-HiveOS.tar.gz",
+                                  "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.8.0/PQminer-Release-v4.8.0-HiveOS.tar.gz",
+                                  "sha256":  "1d0387b4a868e1836d4af237146ae096c4de90908d0b33ee1465d6de1dfbca67",
+                                  "size":  6708692
                               },
                    "source":  {
-                                  "name":  "PQminer-Release-v4.7.1-gpg-ab-Source.tar.gz",
-                                  "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.7.1-gpg-ab/PQminer-Release-v4.7.1-gpg-ab-Source.tar.gz",
-                                  "sha256":  "d13462135e77c0e8e7cf0973be4e1515801fef0be648959eee8e84a9b53e10ba",
-                                  "size":  328809
+                                  "name":  "PQminer-Release-v4.8.0-Source.tar.gz",
+                                  "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.8.0/PQminer-Release-v4.8.0-Source.tar.gz",
+                                  "sha256":  "414c4c1475b170f95b29d8676923c1774260f951764083a356ad1759cd514bc4",
+                                  "size":  331206
                               },
                    "sha256sums":  {
                                       "name":  "SHA256SUMS.txt",
-                                      "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.7.1-gpg-ab/SHA256SUMS.txt"
+                                      "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.8.0/SHA256SUMS.txt"
                                   },
                    "sha256sums_sig":  {
                                           "name":  "SHA256SUMS.txt.asc",
-                                          "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.7.1-gpg-ab/SHA256SUMS.txt.asc"
+                                          "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.8.0/SHA256SUMS.txt.asc"
                                       },
                    "win64":  {
-                                 "name":  "PQminer-Release-v4.7.1-gpg-ab-Win64.zip",
-                                 "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.7.1-gpg-ab/PQminer-Release-v4.7.1-gpg-ab-Win64.zip",
-                                 "sha256":  "330d85b60f64b9a3f13a6b48184eb849610b551c00401b45c56aa2c349d2ba3c",
-                                 "size":  5780203
+                                 "name":  "PQminer-Release-v4.8.0-Win64.zip",
+                                 "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.8.0/PQminer-Release-v4.8.0-Win64.zip",
+                                 "sha256":  "8e7e5a0269d5f65b267a3e24c093aeedaefd3c4e1e9b4059b69caa22e75ffa02",
+                                 "size":  5763604
                              }
                }
 }
