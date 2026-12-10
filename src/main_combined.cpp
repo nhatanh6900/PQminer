@@ -885,6 +885,82 @@ static bool json_has_nonnull_error(const std::string &j) {
     return j.compare(vp, 4, "null") != 0;
 }
 
+static bool json_get_double(const std::string &j, const char *key, double &out) {
+    size_t vp = json_key_val_pos(j, key);
+    if (vp == std::string::npos) return false;
+    char *endp = nullptr;
+    double v = strtod(j.c_str() + vp, &endp);
+    if (endp == j.c_str() + vp || !std::isfinite(v)) return false;
+    out = v;
+    return true;
+}
+
+struct SmartDualCfg {
+    bool enabled = false;
+    double prl_usd_day = 0.0;
+    double neb_usd = 0.0;
+    double neb_reward = 19.0;
+    double neb_fee = 0.03;
+    double enter_edge = 1.05;
+    double exit_edge = 1.00;
+};
+
+static bool reload_smart_dual_cfg(const std::string &path, SmartDualCfg &cfg) {
+    if (path.empty()) return false;
+    FILE *f = fopen(path.c_str(), "rb");
+    if (!f) return false;
+    char buf[65536];
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    if (n == 0) return false;
+    buf[n] = '\0';
+    std::string j(buf, n);
+    if (j.find('{') == std::string::npos || j.find('}') == std::string::npos) return false;
+    SmartDualCfg next = cfg;
+    bool got_en = json_get_bool(j, "enabled", next.enabled);
+    bool got_prl = json_get_double(j, "prl_usd_day", next.prl_usd_day);
+    bool got_neb = json_get_double(j, "neb_usd", next.neb_usd);
+    json_get_double(j, "neb_reward", next.neb_reward);
+    json_get_double(j, "neb_fee", next.neb_fee);
+    json_get_double(j, "enter_edge", next.enter_edge);
+    json_get_double(j, "exit_edge", next.exit_edge);
+    if (!got_en || !got_prl || !got_neb) return false;
+    if (next.enter_edge < 0.5 || next.exit_edge < 0.5 || next.neb_reward <= 0.0 || next.neb_fee < 0.0 || next.neb_fee >= 1.0) {
+        return false;
+    }
+    if (next.enabled && (next.prl_usd_day <= 0.0 || next.neb_usd <= 0.0)) return false;
+    cfg = next;
+    return true;
+}
+
+struct SlotMCache {
+    struct Entry {
+        std::array<uint8_t, 32> wh{};
+        uint32_t M = 0;
+    };
+    std::deque<Entry> entries;
+    uint32_t get_or_compute(const CombinedEngine *e, int slot, const uint8_t wh[32], const uint8_t packed[13000]) {
+        for (size_t i = 0; i < entries.size(); ++i) {
+            if (memcmp(entries[i].wh.data(), wh, 32) == 0) {
+                return entries[i].M;
+            }
+        }
+        uint32_t M = comb_count_active_cpu(e, slot, packed);
+        Entry ent;
+        memcpy(ent.wh.data(), wh, 32);
+        ent.M = M;
+        entries.push_back(ent);
+        if (entries.size() > 16u) entries.pop_front();
+        return M;
+    }
+};
+
+static double compute_neb_usd_day(double eff_mhs, double net_diff_gh, const SmartDualCfg &cfg) {
+    if (!cfg.enabled || eff_mhs <= 0.0 || net_diff_gh <= 0.0 || cfg.neb_usd <= 0.0 || cfg.neb_reward <= 0.0) return 0.0;
+    double share_of_net = (eff_mhs * 1e6) / (net_diff_gh * 1e9);
+    return share_of_net * 86400.0 * cfg.neb_reward * cfg.neb_usd * std::max(0.0, 1.0 - cfg.neb_fee);
+}
+
 static bool json_get_str_array(const std::string &j, const char *key, std::vector<std::string> &out) {
     out.clear();
     std::string pat = std::string("\"") + key + "\"";
@@ -1874,6 +1950,7 @@ int main(int argc, char **argv) {
     std::string password = "x";
     std::string pearl_cmd;
     std::string bench_json;
+    std::string smart_dual_file;
     int gpu_id = 0;
     CombinedStrategy req_strategy = COMB_AUTO;
     uint32_t user_batch = 0;
@@ -1914,6 +1991,7 @@ int main(int argc, char **argv) {
         else if (a == "--no-pause") g_pause_mode = PauseMode::NOPAUSE;
         else if (a == "--pearl-proc-name" && i + 1 < argc) g_pearl_proc_name = argv[++i];
         else if (a == "--bench" && i + 1 < argc) bench_json = argv[++i];
+        else if (a == "--smart-dual-file" && i + 1 < argc) smart_dual_file = argv[++i];
     }
 
     if (!bench_json.empty()) {
@@ -2077,6 +2155,8 @@ int main(int argc, char **argv) {
         int conn_idx = 0;
         StratumProto proto = StratumProto::UNKNOWN;
         uint64_t conn_epoch = 0;
+        uint64_t job_gen = 0;
+        uint32_t expiry = 0;
         bool is_combined = false;
         int single_slot = 1;
         uint32_t height = 0;
@@ -2114,6 +2194,8 @@ int main(int argc, char **argv) {
                 sub_q.pop_front();
             }
             if (g_stop.load()) break;
+            if (item.job_gen != st.job_gen.load()) continue;
+            if (item.expiry > 0 && (uint64_t)std::time(nullptr) >= (uint64_t)item.expiry) continue;
 
             bool is_dup = false;
             for (const auto &dk : dedup_ring) {
@@ -2142,6 +2224,10 @@ int main(int argc, char **argv) {
                 slot.valid = true;
                 dedup_pos = (dedup_pos + 1) % dedup_ring.size();
 
+                if (item.job_gen != st.job_gen.load() ||
+                    (item.expiry > 0 && (uint64_t)std::time(nullptr) >= (uint64_t)item.expiry)) {
+                    continue;
+                }
                 if (st.conns[item.conn_idx]->conn_epoch.load() != item.conn_epoch) {
                     fprintf(stderr, "[SHARE:%d] Dropped share h=%u job=%s (session reconnected)\n",
                             item.conn_idx, item.height, item.job_id.c_str());
@@ -2187,6 +2273,13 @@ int main(int argc, char **argv) {
         ex2_counter = (z ^ (z >> 31)) | 1ULL;
     }
     auto last_stat_t = std::chrono::steady_clock::now();
+    SmartDualCfg sd_cfg;
+    bool sd_mining_neb = false;
+    auto sd_last_reload = std::chrono::steady_clock::now() - std::chrono::seconds(60);
+    auto sd_last_log = std::chrono::steady_clock::now() - std::chrono::seconds(60);
+    uint32_t sd_last_log_h = 0;
+    bool sd_last_log_neb = false;
+    SlotMCache slot_m_cache[2];
     uint64_t stat_eval = 0, stat_scan = 0;
 
     while (!g_stop.load()) {
@@ -2248,6 +2341,77 @@ int main(int argc, char **argv) {
             st.job_cv.wait_for(lk, std::chrono::milliseconds(20));
         }
         if (!models_ready || g_stop.load() || !st.mine_active.load() || st.job_gen.load() != job.gen) continue;
+
+        uint32_t sd_M0 = 0, sd_M1 = 0;
+        double sd_eff_est = 0.0;
+        if (!smart_dual_file.empty() && job.is_combined) {
+            auto now_sd = std::chrono::steady_clock::now();
+            if (std::chrono::duration<double>(now_sd - sd_last_reload).count() >= 10.0) {
+                reload_smart_dual_cfg(smart_dual_file, sd_cfg);
+                sd_last_reload = now_sd;
+            }
+            sd_M0 = slot_m_cache[0].get_or_compute(eng, 0, job.wh_comb[0], packed0);
+            sd_M1 = slot_m_cache[1].get_or_compute(eng, 1, job.wh_comb[1], packed1);
+            sd_eff_est = comb_estimate_eff_mhs_from_M(eng, req_strategy, sd_M0, sd_M1);
+            auto eval_want_neb = [&](double &out_neb_usd_day, double &out_ratio) -> bool {
+                out_neb_usd_day = compute_neb_usd_day(sd_eff_est, job.net_diff_gh, sd_cfg);
+                out_ratio = (sd_cfg.prl_usd_day > 0.0) ? (out_neb_usd_day / sd_cfg.prl_usd_day) : 0.0;
+                if (!sd_cfg.enabled || sd_cfg.prl_usd_day <= 0.0 || sd_cfg.neb_usd <= 0.0 || job.net_diff_gh <= 0.0) return false;
+                double thr = sd_mining_neb ? sd_cfg.exit_edge : sd_cfg.enter_edge;
+                return out_neb_usd_day >= sd_cfg.prl_usd_day * thr;
+            };
+            double neb_usd_day = 0.0, ratio = 0.0;
+            bool want_neb = eval_want_neb(neb_usd_day, ratio);
+            if (!want_neb) {
+                sd_mining_neb = false;
+                pearl_resume();
+                auto tlog = std::chrono::steady_clock::now();
+                if (sd_last_log_h != job.height || sd_last_log_neb ||
+                    std::chrono::duration<double>(tlog - sd_last_log).count() >= 30.0) {
+                    printf("[SMART] h=%u M0=%u M1=%u eff_est=%.1f diff=%.1fG neb=$%.2f/d vs prl=$%.2f/d (ratio=%.3f, en=%d) -> HOLD PEARL\n",
+                           job.height, sd_M0, sd_M1, sd_eff_est, job.net_diff_gh,
+                           neb_usd_day, sd_cfg.prl_usd_day, ratio, sd_cfg.enabled ? 1 : 0);
+                    fflush(stdout);
+                    sd_last_log = tlog;
+                    sd_last_log_h = job.height;
+                    sd_last_log_neb = false;
+                }
+                while (!g_stop.load() && st.mine_active.load() && st.job_gen.load() == job.gen) {
+                    if (job.expiry > 0 && (uint64_t)std::time(nullptr) >= (uint64_t)job.expiry) {
+                        std::lock_guard<std::mutex> lk(st.job_mu);
+                        if (st.job_gen.load() == job.gen) st.mine_active.store(false);
+                        break;
+                    }
+                    {
+                        std::unique_lock<std::mutex> lk(st.job_mu);
+                        st.job_cv.wait_for(lk, std::chrono::seconds(5));
+                    }
+                    if (g_stop.load() || !st.mine_active.load() || st.job_gen.load() != job.gen) break;
+                    auto tnow = std::chrono::steady_clock::now();
+                    if (std::chrono::duration<double>(tnow - sd_last_reload).count() >= 10.0) {
+                        reload_smart_dual_cfg(smart_dual_file, sd_cfg);
+                        sd_last_reload = tnow;
+                    }
+                    if (eval_want_neb(neb_usd_day, ratio)) {
+                        want_neb = true;
+                        break;
+                    }
+                }
+                if (g_stop.load() || !st.mine_active.load() || st.job_gen.load() != job.gen) continue;
+                if (!want_neb) continue;
+            }
+            sd_mining_neb = true;
+            printf("[SMART] h=%u M0=%u M1=%u eff_est=%.1f diff=%.1fG neb=$%.2f/d vs prl=$%.2f/d (ratio=%.3f) -> MINE NEB\n",
+                   job.height, sd_M0, sd_M1, sd_eff_est, job.net_diff_gh,
+                   neb_usd_day, sd_cfg.prl_usd_day, ratio);
+            fflush(stdout);
+            sd_last_log = std::chrono::steady_clock::now();
+            sd_last_log_h = job.height;
+            sd_last_log_neb = true;
+        } else if (!smart_dual_file.empty() && !job.is_combined) {
+            // In pre-fork single-slot mode or invalid market, yield unless smart_dual allows
+            reload_smart_dual_cfg(smart_dual_file, sd_cfg);
+        }
 
         pearl_pause();
 
@@ -2357,6 +2521,23 @@ int main(int argc, char **argv) {
                 }
                 break;
             }
+            if (!smart_dual_file.empty() && job.is_combined) {
+                auto tnow = std::chrono::steady_clock::now();
+                if (std::chrono::duration<double>(tnow - sd_last_reload).count() >= 15.0) {
+                    reload_smart_dual_cfg(smart_dual_file, sd_cfg);
+                    sd_last_reload = tnow;
+                    double neb_usd_day = compute_neb_usd_day(sd_eff_est, job.net_diff_gh, sd_cfg);
+                    if (!sd_cfg.enabled || sd_cfg.prl_usd_day <= 0.0 ||
+                        neb_usd_day < sd_cfg.prl_usd_day * sd_cfg.exit_edge) {
+                        sd_mining_neb = false;
+                        pearl_resume();
+                        printf("[SMART] h=%u market update: neb=$%.2f/d vs prl=$%.2f/d*%.2f (en=%d) -> EXIT NEB, RESUME PEARL\n",
+                               job.height, neb_usd_day, sd_cfg.prl_usd_day, sd_cfg.exit_edge, sd_cfg.enabled ? 1 : 0);
+                        fflush(stdout);
+                        break;
+                    }
+                }
+            }
             if (next_nonce + batch > 0x100000000ull) roll_hdr();
             uint64_t ev = 0;
             uint64_t sc = comb_mine_batch(eng, active_strat, (uint32_t)next_nonce, batch, hits, &ev);
@@ -2366,11 +2547,15 @@ int main(int argc, char **argv) {
 
             if (!hits.empty() && st.job_gen.load() == job.gen) {
                 std::lock_guard<std::mutex> lk(sub_mu);
+                while (!sub_q.empty() && sub_q.front().job_gen != job.gen) sub_q.pop_front();
                 for (uint32_t hn : hits) {
+                    if (sub_q.size() >= 64u) break;
                     PendingShare ps;
                     ps.conn_idx = job.conn_idx;
                     ps.proto = job.proto;
                     ps.conn_epoch = job.conn_epoch;
+                    ps.job_gen = job.gen;
+                    ps.expiry = job.expiry;
                     ps.is_combined = job.is_combined;
                     ps.single_slot = job.single_slot;
                     ps.height = job.height;

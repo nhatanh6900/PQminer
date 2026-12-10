@@ -92,6 +92,9 @@ void neb2_model_apply(neb2_model *m, const int32_t *gs);
 /* weights_hash and residual_hash of section 6. */
 void neb2_model_hashes(const neb2_model *m, uint8_t weights_hash[32], uint8_t residual_hash[32]);
 
+/* Fast forward-only active sample check (consensus-identical to checking whether neb2_sample_grad has any nonzero output error). Returns 1 if active, 0 if inactive, -1 on error. */
+int neb2_sample_is_active(const neb2_model *m, const uint8_t *x, int label);
+
 /* Class of a sample for accuracy reports: the first maximum of the raw output sums. Not part of the consensus.
  * Returns -1 when memory runs out. */
 int neb2_model_predict(const neb2_model *m, const uint8_t *x);

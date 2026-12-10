@@ -267,7 +267,15 @@ int main(int argc, char **argv) {
     uint32_t M0 = 0, M1 = 0;
     double ms0 = comb_build_slot_gpu(eng, 0, packed[0], wh[0], true, &M0);
     double ms1 = comb_build_slot_gpu(eng, 1, packed[1], wh[1], true, &M1);
-    printf("[TEST2] GPU-Direct build + D_PAIR: Slot0=%.2fms (M0=%u) | Slot1=%.2fms (M1=%u)\n", ms0, M0, ms1, M1);
+    const uint32_t cpu_M0 = comb_count_active_cpu(eng, 0, packed[0]);
+    const uint32_t cpu_M1 = comb_count_active_cpu(eng, 1, packed[1]);
+    const double eff_est = comb_estimate_eff_mhs_from_M(eng, COMB_AUTO, cpu_M0, cpu_M1);
+    printf("[TEST2] GPU-Direct build + D_PAIR: Slot0=%.2fms (M0=%u cpu=%u) | Slot1=%.2fms (M1=%u cpu=%u) | eff_est=%.1f MH/s\n",
+           ms0, M0, cpu_M0, ms1, M1, cpu_M1, eff_est);
+    if (abs((int)cpu_M0 - (int)M0) > 2 || abs((int)cpu_M1 - (int)M1) > 2) {
+        fprintf(stderr, "[TEST2] FAIL cpu_M mismatch: (%u,%u) vs gpu (%u,%u)\n", cpu_M0, cpu_M1, M0, M1);
+        return 2;
+    }
     if (!comb_verify_slot_grad_parity(eng, 0, packed[0])) return 2;
     if (!comb_verify_slot_grad_parity(eng, 1, packed[1])) return 2;
 

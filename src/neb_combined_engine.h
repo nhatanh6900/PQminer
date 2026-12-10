@@ -68,6 +68,10 @@ int  comb_resolve_ie2_m3_max(const CombinedEngine *e);
 void comb_set_hybrid_ov_limits(CombinedEngine *e, int m3_ov_max, int m4_ov_max);
 void comb_resolve_hybrid_ov_limits(const CombinedEngine *e, CombinedStrategy st, int *out_m3_ov_max, int *out_m4_ov_max);
 
+// Phase 15B: Zero-GPU CPU active count M for any 13000B packed model, and expected EFF (MH/s) from (M0, M1).
+uint32_t comb_count_active_cpu(const CombinedEngine *e, int slot, const uint8_t packed_weights[13000]);
+double   comb_estimate_eff_mhs_from_M(const CombinedEngine *e, CombinedStrategy requested, uint32_t M0, uint32_t M1);
+
 // Upload 80-byte header precomputation + 32-byte LE target to GPU constant memory.
 void comb_set_job(CombinedEngine *e, const uint8_t header80[80], const uint8_t target_le[32]);
 

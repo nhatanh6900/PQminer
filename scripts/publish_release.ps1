@@ -208,7 +208,7 @@ rm -rf "$PKG" "$HIVE_PKG"
         Copy-Item $WinNebBin (Join-Path $winPkgDir "bin\neb-combined-miner.exe") -Force
         Copy-Item $WinTessBin (Join-Path $winPkgDir "bin\neb-tess-miner.exe") -Force
         Copy-Item $manifestPath (Join-Path $winPkgDir "release_manifest.json") -Force
-        foreach ($ws in @("profit_guard_v110.py", "test_profit_guard_v110.py", "auto_update.ps1", "start-combined-v110.bat", "start-dual-v3.bat")) {
+        foreach ($ws in @("profit_guard_v110.py", "test_profit_guard_v110.py", "auto_update.ps1", "smart_dual_win.ps1", "start-combined-v110.bat", "start-dual-v3.bat")) {
             $sp = Join-Path $RepoRoot ("scripts\" + $ws)
             if (Test-Path $sp) { Copy-Item $sp (Join-Path $winPkgDir ("scripts\" + $ws)) -Force }
         }
@@ -330,7 +330,7 @@ rm -rf "$PKG" "$HIVE_PKG"
         prerelease       = $false
     } | ConvertTo-Json -Depth 4)
 
-    $relResp = Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/$RepoSlug/releases" -Headers $headers -Body $bodyJson -ContentType "application/json; charset=utf-8"
+    $relResp = Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/$RepoSlug/releases" -Headers $headers -Body ([System.Text.Encoding]::UTF8.GetBytes($bodyJson)) -ContentType "application/json; charset=utf-8"
     $uploadBase = ($relResp.upload_url -replace '\{\?name,label\}$', '')
 
     $uploadList = @(

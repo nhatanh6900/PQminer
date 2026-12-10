@@ -422,3 +422,22 @@ int neb2_model_predict(const neb2_model *m, const uint8_t *x) {
   free(W.mem);
   return best;
 }
+
+int neb2_sample_is_active(const neb2_model *m, const uint8_t *x, int label) {
+  const neb2_arch *A = neb2_arch_get(m->arch);
+  if (!A) return -1;
+  work W;
+  if (work_alloc(A, &W) != 0) return -1;
+  const int last = A->nlayers - 1;
+  for (int i = 0; i < A->nlayers; i++) {
+    gather_input(A, &W, i, x);
+    forward_layer(A, m->w + A->l[i].w_off, &W, i);
+  }
+  int active = 0;
+  for (int o = 0; o < NEB2_NOUT; o++) {
+    const int t = (o == label) ? NEB_TPOS : NEB_TNEG;
+    if (clipi(W.b[last].out[o] - t, -8, 7) != 0) { active = 1; break; }
+  }
+  free(W.mem);
+  return active;
+}
