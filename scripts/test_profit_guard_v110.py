@@ -499,6 +499,8 @@ class TestCliAndLogHealth(unittest.TestCase):
             "--elec-usd-kwh", "0.12",
             "--min-hold-s", "20",
             "--neb-failover-pool", "tls://neb.2miners.com:19494",
+            "--pearl-wallet", "prl1testwallet.rig0",
+            "--neb-wallet", "neb1testwallet.rig0",
             "--pearl-api-key", "secret123",
             "--dry-run",
         ])
@@ -515,7 +517,7 @@ class TestCliAndLogHealth(unittest.TestCase):
 
         pearl_cmd = pg.build_pearl_cmd(cfg)
         self.assertEqual(pearl_cmd[0], pg.DEFAULT_PEAK_BIN)
-        self.assertIn(pg.DEFAULT_PEARL_WALLET, pearl_cmd)
+        self.assertIn("prl1testwallet.rig0", pearl_cmd)
 
         prefork_cmd = pg.build_prefork_neb_cmd(cfg, "worker", use_failover=False)
         self.assertEqual(prefork_cmd[0], pg.DEFAULT_PREFORK_BIN)
@@ -572,9 +574,45 @@ class TestCliAndLogHealth(unittest.TestCase):
 
             buf2 = io.StringIO()
             with redirect_stdout(buf2):
-                rc2 = pg.main(["--gpu-profile", "5070ti", "--dry-run", "--max-ticks", "1", "--neb-poll-s", "1"])
+                rc2 = pg.main([
+                    "--gpu-profile", "5070ti",
+                    "--pearl-wallet", "prl1testwallet.rig0",
+                    "--neb-wallet", "neb1testwallet.rig0",
+                    "--dry-run", "--max-ticks", "1", "--neb-poll-s", "1",
+                ])
             self.assertEqual(rc2, 0)
             self.assertIn("[DRY-RUN] WOULD START POSTFORK_NEB", buf2.getvalue())
+
+    def test_no_hardcoded_wallets_and_fail_closed(self) -> None:
+        self.assertEqual(pg.DEFAULT_PEARL_WALLET, "")
+        self.assertEqual(pg.DEFAULT_NEB_WALLET, "")
+        with mock.patch.dict(os.environ, {}, clear=True):
+            rc_fail = pg.main(["--dry-run", "--max-ticks", "1"])
+            self.assertEqual(rc_fail, 2)
+        with tempfile.TemporaryDirectory() as td:
+            bad_cfg = os.path.join(td, "bad.json")
+            with open(bad_cfg, "w", encoding="utf-8") as f:
+                f.write("{broken json")
+            with self.assertRaises(SystemExit):
+                pg.parse_args(["--config", bad_cfg])
+
+            good_cfg = os.path.join(td, "good.json")
+            with open(good_cfg, "w", encoding="utf-8") as f:
+                json.dump({"PearlWallet": "prl1cfgwallet.rig0", "NebWallet": "neb1cfgwallet.rig0", "ApiKey": "k9"}, f)
+            parsed = pg.parse_args(["--config", good_cfg])
+            self.assertEqual(parsed.pearl_wallet, "prl1cfgwallet.rig0")
+            self.assertEqual(parsed.neb_wallet, "neb1cfgwallet.rig0")
+            self.assertEqual(parsed.pearl_api_key, "k9")
+            pg.validate_wallets(parsed)
+
+            for bad_pw, bad_nw in [
+                ("", "neb1ok.rig0"),
+                ("YOUR_PRL.rig0", "neb1ok.rig0"),
+                ("prl1ok.rig0", "<YOUR_NEB>.rig0"),
+                ("neb1wrongprefix.rig0", "neb1ok.rig0"),
+            ]:
+                with self.assertRaises(ValueError):
+                    pg.validate_wallets(pg.GuardConfig(pearl_wallet=bad_pw, neb_wallet=bad_nw))
 
     def test_log_health_cuda_and_stratum_detection(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -724,6 +762,8 @@ class TestCliAndLogHealth(unittest.TestCase):
                 rc = pg.main([
                     "--gpu-profile", "5070ti",
                     "--pearl-miner", "pqminer-v3-hop",
+                    "--pearl-wallet", "prl1testwallet.rig0",
+                    "--neb-wallet", "neb1testwallet.rig0",
                     "--neb-keep-warm",
                     "--min-hold-s", "0",
                     "--neb-poll-s", "1",

@@ -1,18 +1,18 @@
 param(
     [string]$BaseDir = $PSScriptRoot,
     [int]$GpuId = 0,
-    [int]$ApiPort = 12001,
-    [string]$ApiKey = "pqdual_local_key",
+    [int]$ApiPort = -1,
+    [string]$ApiKey = "",
     [string]$PearlMiner = "",
     [string]$NebMiner = "",
-    [string]$PearlWallet = "prl1pd8kf68ql9lhyh3c43r5spe3d9zktuphvmk5pyl9l0rqaq4ul3dkqacdfp7.home5070ti",
-    [string]$NebWallet = "neb1en3hq6qx4yzwm03s6zr800j4n6akle246lxh6hzum00c7cjs8wnql55spw.home5070ti",
+    [string]$PearlWallet = "",
+    [string]$NebWallet = "",
     [string]$NebPool = "tls://fast-hk1.innovlab.cc:4370",
     [string]$NebPoolFailover = "tls://hk.innovlab.cc:4370",
     [string]$Strategy = "auto",
     [double]$FallbackPearlTh = 180.5,
     [double]$PearlPoolFee = 0.01,
-    [double]$PearlDevFee = 0.01,
+    [double]$PearlDevFee = 0.02,
     [double]$NebReward = 19.0,
     [double]$NebFee = 0.03,
     [double]$EnterEdge = 1.05,
@@ -20,7 +20,7 @@ param(
     [int]$MarketPollSeconds = 60,
     [switch]$InstallWatchdog,
     [switch]$UninstallWatchdog,
-    [string]$TaskName = "PQminerSmartDualWin",
+    [string]$TaskName = "",
     [switch]$RunOnce
 )
 
@@ -32,37 +32,59 @@ if ([string]::IsNullOrWhiteSpace($BaseDir)) {
 }
 if ((Split-Path -Leaf $BaseDir) -eq "scripts") {
     $ParentDir = Split-Path -Parent $BaseDir
-    if (Test-Path (Join-Path $ParentDir "build\neb-combined-miner.exe")) {
+    if ((Test-Path (Join-Path $ParentDir "build\neb-combined-miner.exe")) -or
+        (Test-Path (Join-Path $ParentDir "bin\neb-combined-miner.exe")) -or
+        (Test-Path (Join-Path $ParentDir "neb-combined-miner.exe")) -or
+        (Test-Path (Join-Path $ParentDir "smart_dual_config.json"))) {
         $BaseDir = $ParentDir
-    }
-}
-
-if ([string]::IsNullOrWhiteSpace($PearlMiner)) {
-    foreach ($cand in @(
-        (Join-Path $BaseDir "miners\peakminer.exe"),
-        (Join-Path $BaseDir "peakminer.exe"),
-        "C:\Users\ng\.gemini\antigravity\scratch\neb_win_5070ti\miners\peakminer.exe"
-    )) {
-        if (Test-Path $cand) { $PearlMiner = $cand; break }
-    }
-}
-if ([string]::IsNullOrWhiteSpace($NebMiner)) {
-    foreach ($cand in @(
-        (Join-Path $BaseDir "neb-combined-miner.exe"),
-        (Join-Path $BaseDir "build\neb-combined-miner.exe"),
-        "C:\Users\ng\.gemini\antigravity\scratch\neb_win_5070ti\neb-combined-miner.exe"
-    )) {
-        if (Test-Path $cand) { $NebMiner = $cand; break }
     }
 }
 
 $ScriptSelf = $PSCommandPath
 $ConfigJson = Join-Path $BaseDir "smart_dual_config.json"
-$VbsLauncher = Join-Path $BaseDir "smart_dual_hidden.vbs"
-$WatchdogLog = Join-Path $BaseDir "smart_dual_watchdog.log"
-$PeakLog = Join-Path $BaseDir "peak_live.log"
-$NebLog = Join-Path $BaseDir "neb_smart_live.log"
-$MarketJson = Join-Path $BaseDir "smart_dual_market.json"
+
+# Load existing config BEFORE -InstallWatchdog / -UninstallWatchdog so CLI flags only override bound params,
+# and fail closed on corrupt JSON instead of silently falling back.
+if (Test-Path $ConfigJson) {
+    try {
+        $cfgRaw = Get-Content -Path $ConfigJson -Raw
+        $cfg = $cfgRaw | ConvertFrom-Json
+    } catch {
+        throw "Corrupt config JSON at ${ConfigJson}: $_"
+    }
+    if ($null -eq $cfg) {
+        throw "Empty or invalid config JSON at $ConfigJson"
+    }
+    if ($cfg.PSObject.Properties["GpuId"] -and -not $PSBoundParameters.ContainsKey("GpuId")) { $GpuId = [int]$cfg.GpuId }
+    if ($cfg.PSObject.Properties["ApiPort"] -and -not $PSBoundParameters.ContainsKey("ApiPort")) { $ApiPort = [int]$cfg.ApiPort }
+    if ($cfg.PSObject.Properties["ApiKey"] -and -not $PSBoundParameters.ContainsKey("ApiKey")) { $ApiKey = [string]$cfg.ApiKey }
+    if ($cfg.PSObject.Properties["PearlWallet"] -and -not $PSBoundParameters.ContainsKey("PearlWallet")) { $PearlWallet = [string]$cfg.PearlWallet }
+    if ($cfg.PSObject.Properties["NebWallet"] -and -not $PSBoundParameters.ContainsKey("NebWallet")) { $NebWallet = [string]$cfg.NebWallet }
+    if ($cfg.PSObject.Properties["NebPool"] -and -not $PSBoundParameters.ContainsKey("NebPool")) { $NebPool = [string]$cfg.NebPool }
+    if ($cfg.PSObject.Properties["NebPoolFailover"] -and -not $PSBoundParameters.ContainsKey("NebPoolFailover")) { $NebPoolFailover = [string]$cfg.NebPoolFailover }
+    if ($cfg.PSObject.Properties["Strategy"] -and -not $PSBoundParameters.ContainsKey("Strategy")) { $Strategy = [string]$cfg.Strategy }
+    if ($cfg.PSObject.Properties["FallbackPearlTh"] -and -not $PSBoundParameters.ContainsKey("FallbackPearlTh")) { $FallbackPearlTh = [double]$cfg.FallbackPearlTh }
+    if ($cfg.PSObject.Properties["PearlPoolFee"] -and -not $PSBoundParameters.ContainsKey("PearlPoolFee")) { $PearlPoolFee = [double]$cfg.PearlPoolFee }
+    if ($cfg.PSObject.Properties["PearlDevFee"] -and -not $PSBoundParameters.ContainsKey("PearlDevFee")) { $PearlDevFee = [double]$cfg.PearlDevFee }
+    if ($cfg.PSObject.Properties["NebFee"] -and -not $PSBoundParameters.ContainsKey("NebFee")) { $NebFee = [double]$cfg.NebFee }
+    if ($cfg.PSObject.Properties["EnterEdge"] -and -not $PSBoundParameters.ContainsKey("EnterEdge")) { $EnterEdge = [double]$cfg.EnterEdge }
+    if ($cfg.PSObject.Properties["ExitEdge"] -and -not $PSBoundParameters.ContainsKey("ExitEdge")) { $ExitEdge = [double]$cfg.ExitEdge }
+    if ($cfg.PSObject.Properties["TaskName"] -and -not $PSBoundParameters.ContainsKey("TaskName")) { $TaskName = [string]$cfg.TaskName }
+}
+
+if ($ApiPort -le 0) {
+    $ApiPort = 12001 + $GpuId
+}
+if ([string]::IsNullOrWhiteSpace($TaskName)) {
+    $TaskName = if ($GpuId -eq 0) { "PQminerSmartDualWin" } else { "PQminerSmartDualWin_GPU$GpuId" }
+}
+
+$GpuSuffix = if ($GpuId -eq 0) { "" } else { "_gpu$GpuId" }
+$VbsLauncher = Join-Path $BaseDir ("smart_dual_hidden" + $GpuSuffix + ".vbs")
+$WatchdogLog = Join-Path $BaseDir ("smart_dual_watchdog" + $GpuSuffix + ".log")
+$PeakLog = Join-Path $BaseDir ("peak_live" + $GpuSuffix + ".log")
+$NebLog = Join-Path $BaseDir ("neb_smart_live" + $GpuSuffix + ".log")
+$MarketJson = Join-Path $BaseDir ("smart_dual_market" + $GpuSuffix + ".json")
 
 function Write-WLog {
     param([string]$Msg)
@@ -73,19 +95,86 @@ function Write-WLog {
     } catch {}
 }
 
+function Assert-ValidWallets {
+    param([string]$Pw, [string]$Nw)
+    $badTokens = @("YOUR_", "<YOUR_", "<VI_")
+    if ([string]::IsNullOrWhiteSpace($Pw) -or -not $Pw.StartsWith("prl1") -or ($badTokens | Where-Object { $Pw.Contains($_) })) {
+        throw "Missing or invalid -PearlWallet (expected prl1...; pass -PearlWallet or configure $ConfigJson)."
+    }
+    if ([string]::IsNullOrWhiteSpace($Nw) -or -not $Nw.StartsWith("neb1") -or ($badTokens | Where-Object { $Nw.Contains($_) })) {
+        throw "Missing or invalid -NebWallet (expected neb1...; pass -NebWallet or configure $ConfigJson)."
+    }
+}
+
+function Stop-MatchingMinerProcesses {
+    param([switch]$IncludeWatchdog)
+    $procs = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue
+    if (-not $procs) { return }
+    $escBase = [regex]::Escape($BaseDir)
+    $escMkt = [regex]::Escape($MarketJson)
+    foreach ($pr in $procs) {
+        if ([int]$pr.ProcessId -eq $PID) { continue }
+        $nm = ([string]$pr.Name).ToLowerInvariant()
+        $cmd = [string]$pr.CommandLine
+        $hit = $false
+        if ($IncludeWatchdog -and $nm -eq "powershell.exe" -and $cmd -match "smart_dual_win\.ps1") {
+            if ($GpuId -eq 0 -and ($cmd -match $escBase -or $cmd -notmatch "-GpuId\s+")) { $hit = $true }
+            elseif ($cmd -match "(?:^|\s)-GpuId\s+$GpuId(?:\s|$)" -and $cmd -match $escBase) { $hit = $true }
+        } elseif ($nm -eq "neb-combined-miner.exe") {
+            if ($cmd -match $escMkt -or ($cmd -match "--gpu\s+$GpuId(?:\s|$)" -and ($cmd -match $escBase -or $GpuId -eq 0))) {
+                $hit = $true
+            }
+        } elseif ($nm -eq "peakminer.exe") {
+            if ($cmd -match "(?:^|\s)-a\s+$ApiPort(?:\s|$)" -or ($cmd -match "(?:^|\s)-d\s+$GpuId(?:\s|$)" -and ($cmd -match $escBase -or $GpuId -eq 0))) {
+                $hit = $true
+            }
+        }
+        if ($hit) {
+            Stop-Process -Id ([int]$pr.ProcessId) -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
 if ($UninstallWatchdog) {
     try {
         schtasks.exe /Delete /TN "$TaskName" /F 2>$null | Out-Null
         Remove-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name $TaskName -ErrorAction SilentlyContinue
         Remove-Item -Path $VbsLauncher -Force -ErrorAction SilentlyContinue
-        Write-WLog "Uninstalled Scheduled Task '$TaskName' and HKCU Run entry"
+        Stop-MatchingMinerProcesses -IncludeWatchdog
+        Write-WLog "Uninstalled Scheduled Task '$TaskName', HKCU Run entry, VBS launcher, and stopped GPU $GpuId miner/watchdog processes"
     } catch {
         Write-WLog "WARN uninstall task failed: $_"
     }
     exit 0
 }
 
+Assert-ValidWallets -Pw $PearlWallet -Nw $NebWallet
+
+if ([string]::IsNullOrWhiteSpace($PearlMiner)) {
+    foreach ($cand in @(
+        (Join-Path $BaseDir "miners\peakminer.exe"),
+        (Join-Path $BaseDir "peakminer.exe")
+    )) {
+        if (Test-Path $cand) { $PearlMiner = $cand; break }
+    }
+}
+if ([string]::IsNullOrWhiteSpace($NebMiner)) {
+    foreach ($cand in @(
+        (Join-Path $BaseDir "neb-combined-miner.exe"),
+        (Join-Path $BaseDir "bin\neb-combined-miner.exe"),
+        (Join-Path $BaseDir "build\neb-combined-miner.exe")
+    )) {
+        if (Test-Path $cand) { $NebMiner = $cand; break }
+    }
+}
+
 if ($InstallWatchdog) {
+    if ([string]::IsNullOrWhiteSpace($ApiKey)) {
+        $bytes = New-Object byte[] 12
+        $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+        try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
+        $ApiKey = -join ($bytes | ForEach-Object { $_.ToString("x2") })
+    }
     $cfgObj = [ordered]@{
         BaseDir = $BaseDir
         GpuId = $GpuId
@@ -97,14 +186,18 @@ if ($InstallWatchdog) {
         NebPoolFailover = $NebPoolFailover
         Strategy = $Strategy
         FallbackPearlTh = $FallbackPearlTh
+        PearlPoolFee = $PearlPoolFee
+        PearlDevFee = $PearlDevFee
         NebFee = $NebFee
         EnterEdge = $EnterEdge
         ExitEdge = $ExitEdge
+        TaskName = $TaskName
     }
     [System.IO.File]::WriteAllText($ConfigJson, (($cfgObj | ConvertTo-Json -Compress) + "`n"), (New-Object System.Text.UTF8Encoding $false))
+    $extraFlag = if ($GpuId -eq 0) { "" } else { " -GpuId $GpuId" }
     $vbsLines = @(
         'Set sh = CreateObject("WScript.Shell")',
-        ('sh.Run "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""' + $ScriptSelf + '""", 0, False')
+        ('sh.Run "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""' + $ScriptSelf + '""' + $extraFlag + '", 0, False')
     ) -join "`r`n"
     [System.IO.File]::WriteAllText($VbsLauncher, $vbsLines + "`r`n", (New-Object System.Text.UTF8Encoding $false))
     $vbsArg = if ($VbsLauncher -match '\s') { "`"$VbsLauncher`"" } else { $VbsLauncher }
@@ -128,39 +221,22 @@ if ($InstallWatchdog) {
     exit 0
 }
 
-if (Test-Path $ConfigJson) {
-    try {
-        $cfg = (Get-Content -Path $ConfigJson -Raw) | ConvertFrom-Json
-        if ($cfg.PSObject.Properties["GpuId"] -and -not $PSBoundParameters.ContainsKey("GpuId")) { $GpuId = [int]$cfg.GpuId }
-        if ($cfg.PSObject.Properties["ApiPort"] -and -not $PSBoundParameters.ContainsKey("ApiPort")) { $ApiPort = [int]$cfg.ApiPort }
-        if ($cfg.PSObject.Properties["ApiKey"] -and -not $PSBoundParameters.ContainsKey("ApiKey")) { $ApiKey = [string]$cfg.ApiKey }
-        if ($cfg.PSObject.Properties["PearlWallet"] -and -not $PSBoundParameters.ContainsKey("PearlWallet")) { $PearlWallet = [string]$cfg.PearlWallet }
-        if ($cfg.PSObject.Properties["NebWallet"] -and -not $PSBoundParameters.ContainsKey("NebWallet")) { $NebWallet = [string]$cfg.NebWallet }
-        if ($cfg.PSObject.Properties["NebPool"] -and -not $PSBoundParameters.ContainsKey("NebPool")) { $NebPool = [string]$cfg.NebPool }
-        if ($cfg.PSObject.Properties["NebPoolFailover"] -and -not $PSBoundParameters.ContainsKey("NebPoolFailover")) { $NebPoolFailover = [string]$cfg.NebPoolFailover }
-        if ($cfg.PSObject.Properties["Strategy"] -and -not $PSBoundParameters.ContainsKey("Strategy")) { $Strategy = [string]$cfg.Strategy }
-        if ($cfg.PSObject.Properties["FallbackPearlTh"] -and -not $PSBoundParameters.ContainsKey("FallbackPearlTh")) { $FallbackPearlTh = [double]$cfg.FallbackPearlTh }
-        if ($cfg.PSObject.Properties["NebFee"] -and -not $PSBoundParameters.ContainsKey("NebFee")) { $NebFee = [double]$cfg.NebFee }
-        if ($cfg.PSObject.Properties["EnterEdge"] -and -not $PSBoundParameters.ContainsKey("EnterEdge")) { $EnterEdge = [double]$cfg.EnterEdge }
-        if ($cfg.PSObject.Properties["ExitEdge"] -and -not $PSBoundParameters.ContainsKey("ExitEdge")) { $ExitEdge = [double]$cfg.ExitEdge }
-    } catch {}
-}
+if ([string]::IsNullOrWhiteSpace($PearlMiner) -or -not (Test-Path $PearlMiner)) { throw "PeakMiner not found under $BaseDir (expected miners\peakminer.exe)" }
+if ([string]::IsNullOrWhiteSpace($NebMiner) -or -not (Test-Path $NebMiner)) { throw "neb-combined-miner not found under $BaseDir" }
+$DatasetPath = Join-Path $BaseDir "Cache\neb-datasets.bin"
+if (-not (Test-Path $DatasetPath)) { throw "NEB dataset not found: $DatasetPath" }
 
+$mutexName = "Global\PQminerSmartDualWin_GPU$GpuId"
 $createdNew = $false
-$mutex = New-Object System.Threading.Mutex($false, "Global\PQminerSmartDualWin", [ref]$createdNew)
+$mutex = New-Object System.Threading.Mutex($false, $mutexName, [ref]$createdNew)
 try {
     if (-not $mutex.WaitOne(0, $false)) {
-        Write-WLog "Another smart_dual_win.ps1 instance holds Global\PQminerSmartDualWin; exiting cleanly."
+        Write-WLog "Another smart_dual_win.ps1 instance holds $mutexName; exiting cleanly."
         exit 0
     }
 } catch [System.Threading.AbandonedMutexException] {
-    Write-WLog "Recovered abandoned mutex Global\PQminerSmartDualWin."
+    Write-WLog "Recovered abandoned mutex $mutexName."
 }
-
-if (-not (Test-Path $PearlMiner)) { throw "PeakMiner not found: $PearlMiner" }
-if (-not (Test-Path $NebMiner)) { throw "neb-combined-miner not found: $NebMiner" }
-$DatasetPath = Join-Path $BaseDir "Cache\neb-datasets.bin"
-if (-not (Test-Path $DatasetPath)) { throw "NEB dataset not found: $DatasetPath" }
 
 function Fetch-JsonUrl {
     param([string]$Url, [int]$TimeoutSec = 10, [hashtable]$Headers = @{})
@@ -201,11 +277,14 @@ function Fetch-JsonUrl {
 $script:LastValidMarket = $null
 $script:LastPearlTh = $FallbackPearlTh
 $script:LastNebUsd = 0.0
+$script:LastNebPriceAt = 0
 $script:LastNebReward = $NebReward
 
 function Get-LivePeakPearlTh {
     try {
-        $sum = Fetch-JsonUrl -Url "http://127.0.0.1:$ApiPort/summary" -TimeoutSec 2 -Headers @{ "X-API-Key" = $ApiKey }
+        $hdrs = @{}
+        if (-not [string]::IsNullOrWhiteSpace($ApiKey)) { $hdrs["X-API-Key"] = $ApiKey }
+        $sum = Fetch-JsonUrl -Url "http://127.0.0.1:$ApiPort/summary" -TimeoutSec 2 -Headers $hdrs
         if ($null -ne $sum -and $null -ne $sum.gpus -and $sum.gpus.Count -gt 0) {
             $hs = 0.0
             foreach ($g in $sum.gpus) {
@@ -228,10 +307,11 @@ function Get-LivePeakPearlTh {
 }
 
 function Update-MarketJson {
+    $nowUnix = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
     $pearlTh = Get-LivePeakPearlTh
     $prlUsdDay = 0.0
     $prlUsd = 0.0
-    $nebUsd = $script:LastNebUsd
+    $nebUsd = 0.0
     $nebRew = $script:LastNebReward
     $ok = $false
 
@@ -250,15 +330,30 @@ function Update-MarketJson {
             $hn = Fetch-JsonUrl -Url "https://neb.herominers.com/api/stats" -TimeoutSec 8
             if ($null -ne $hn.charts -and $null -ne $hn.charts.price -and $hn.charts.price.Count -gt 0) {
                 $p = [double]$hn.charts.price[-1][1]
-                if ($p -gt 0) { $nebUsd = $p }
+                if ($p -gt 0) {
+                    $nebUsd = $p
+                    $script:LastNebPriceAt = $nowUnix
+                }
             }
         } catch {}
         if ($nebUsd -le 0) {
             try {
                 $cg = Fetch-JsonUrl -Url "https://api.coingecko.com/api/v3/simple/price?ids=neural-engine-byte&vs_currencies=usd" -TimeoutSec 8
                 $p = [double]$cg.'neural-engine-byte'.usd
-                if ($p -gt 0) { $nebUsd = $p }
+                if ($p -gt 0) {
+                    $nebUsd = $p
+                    $script:LastNebPriceAt = $nowUnix
+                }
             } catch {}
+        }
+        $nebPriceAge = if ($script:LastNebPriceAt -gt 0) { [int][Math]::Max(0, $nowUnix - $script:LastNebPriceAt) } else { 999999 }
+        if ($nebUsd -le 0 -and $script:LastNebUsd -gt 0) {
+            if ($nebPriceAge -le 600) {
+                $nebUsd = $script:LastNebUsd
+                Write-WLog "WARN Using cached NEB price (`$${nebUsd}, age=${nebPriceAge}s)"
+            } else {
+                Write-WLog "WARN NEB price stale (age=${nebPriceAge}s > 600s); holding Pure Pearl"
+            }
         }
         try {
             $in = Fetch-JsonUrl -Url "https://neb.innovlab.cc/api/v1/stats" -TimeoutSec 6
@@ -276,6 +371,7 @@ function Update-MarketJson {
         Write-WLog "WARN Market poll failed: $_"
     }
 
+    $nebPriceAgeOut = if ($script:LastNebPriceAt -gt 0) { [int][Math]::Max(0, $nowUnix - $script:LastNebPriceAt) } else { 999999 }
     if ($ok) {
         $obj = [ordered]@{
             enabled = $true
@@ -287,11 +383,14 @@ function Update-MarketJson {
             exit_edge = $ExitEdge
             prl_th = [Math]::Round($pearlTh, 3)
             prl_usd = [Math]::Round($prlUsd, 6)
-            updated_at = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+            prl_dev_fee = $PearlDevFee
+            neb_price_age_s = $nebPriceAgeOut
+            updated_at = $nowUnix
         }
         $script:LastValidMarket = $obj
-    } elseif ($null -ne $script:LastValidMarket) {
+    } elseif ($null -ne $script:LastValidMarket -and $nebPriceAgeOut -le 600) {
         $obj = $script:LastValidMarket
+        $obj.neb_price_age_s = $nebPriceAgeOut
     } else {
         $obj = [ordered]@{
             enabled = $false
@@ -303,7 +402,9 @@ function Update-MarketJson {
             exit_edge = $ExitEdge
             prl_th = $pearlTh
             prl_usd = 0.0
-            updated_at = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+            prl_dev_fee = $PearlDevFee
+            neb_price_age_s = $nebPriceAgeOut
+            updated_at = $nowUnix
         }
     }
 
@@ -311,13 +412,18 @@ function Update-MarketJson {
     $jsonTxt = $obj | ConvertTo-Json -Compress
     [System.IO.File]::WriteAllText($tmp, $jsonTxt + "`n", (New-Object System.Text.UTF8Encoding $false))
     Move-Item -Path $tmp -Destination $MarketJson -Force
-    Write-WLog ('Market sync: enabled={0} prl_th={1:F1} prl=${2:F2}/d neb_usd=${3:F4} rew={4:F1} fee={5:F2}' -f $obj.enabled, $obj.prl_th, $obj.prl_usd_day, $obj.neb_usd, $obj.neb_reward, $obj.neb_fee)
+    Write-WLog ('Market sync: enabled={0} prl_th={1:F1} prl=${2:F2}/d (dev={3:P0}) neb_usd=${4:F4} (age={5}s) rew={6:F1} fee={7:F2}' -f $obj.enabled, $obj.prl_th, $obj.prl_usd_day, $PearlDevFee, $obj.neb_usd, $obj.neb_price_age_s, $obj.neb_reward, $obj.neb_fee)
 }
 
 function Ensure-PeakMiner {
     param([ref]$ProcRef)
     if ($null -ne $ProcRef.Value -and -not $ProcRef.Value.HasExited) { return }
-    Get-Process -Name "peakminer" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Get-CimInstance Win32_Process -Filter "Name='peakminer.exe'" -ErrorAction SilentlyContinue | ForEach-Object {
+        if ([string]$_.CommandLine -match "(?:^|\s)-a\s+$ApiPort(?:\s|$)" -or
+            ([string]$_.CommandLine -match "(?:^|\s)-d\s+$GpuId(?:\s|$)" -and [string]$_.CommandLine -match [regex]::Escape($PeakLog))) {
+            Stop-Process -Id ([int]$_.ProcessId) -Force -ErrorAction SilentlyContinue
+        }
+    }
     Start-Sleep -Milliseconds 300
     $args = @(
         "-c", "pearl",
@@ -326,9 +432,12 @@ function Ensure-PeakMiner {
         "-o", "stratum+ssl://hk.pearl.herominers.com:1200",
         "-u", $PearlWallet,
         "--keepalive", "-d", "$GpuId", "-i", "15", "--no-color", "--no-tips",
-        "-a", "$ApiPort", "--api-key", $ApiKey, "--api-control", "pause",
-        "-f", $PeakLog
+        "-a", "$ApiPort"
     )
+    if (-not [string]::IsNullOrWhiteSpace($ApiKey)) {
+        $args += @("--api-key", $ApiKey)
+    }
+    $args += @("--api-control", "pause", "-f", $PeakLog)
     $argStr = ($args | ForEach-Object {
         $s = [string]$_
         if ($s -match '[\s"]') { '"' + ($s -replace '"', '\"') + '"' } else { $s }
@@ -347,7 +456,12 @@ function Ensure-PeakMiner {
 function Ensure-NebMiner {
     param([ref]$ProcRef)
     if ($null -ne $ProcRef.Value -and -not $ProcRef.Value.HasExited) { return }
-    Get-Process -Name "neb-combined-miner" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Get-CimInstance Win32_Process -Filter "Name='neb-combined-miner.exe'" -ErrorAction SilentlyContinue | ForEach-Object {
+        if ([string]$_.CommandLine -match [regex]::Escape($MarketJson) -or
+            ([string]$_.CommandLine -match "--gpu\s+$GpuId(?:\s|$)" -and [string]$_.CommandLine -match [regex]::Escape($BaseDir))) {
+            Stop-Process -Id ([int]$_.ProcessId) -Force -ErrorAction SilentlyContinue
+        }
+    }
     Start-Sleep -Milliseconds 300
     $args = @(
         "--dataset", "Cache\neb-datasets.bin",
@@ -357,16 +471,18 @@ function Ensure-NebMiner {
         "--gpu", "$GpuId",
         "--strategy", $Strategy,
         "--pause-mode", "api",
-        "--pearl-api-port", "$ApiPort",
-        "--pearl-api-key", $ApiKey,
-        "--smart-dual-file", $MarketJson
+        "--pearl-api-port", "$ApiPort"
     )
+    if (-not [string]::IsNullOrWhiteSpace($ApiKey)) {
+        $args += @("--pearl-api-key", $ApiKey)
+    }
+    $args += @("--smart-dual-file", $MarketJson)
     $p = Start-Process -FilePath $NebMiner -ArgumentList $args -WorkingDirectory $BaseDir -WindowStyle Hidden -RedirectStandardOutput $NebLog -RedirectStandardError ($NebLog + ".err") -PassThru
     $ProcRef.Value = $p
     Write-WLog "Started neb-combined-miner pid=$($p.Id) on GPU $GpuId (--smart-dual-file $MarketJson)"
 }
 
-Write-WLog "Smart Dual Windows Watchdog starting in $BaseDir (GPU=$GpuId, enter=$EnterEdge, exit=$ExitEdge)"
+Write-WLog "Smart Dual Windows Watchdog starting in $BaseDir (GPU=$GpuId, ApiPort=$ApiPort, dev_fee=$PearlDevFee, enter=$EnterEdge, exit=$ExitEdge)"
 Update-MarketJson
 
 if ($RunOnce) {

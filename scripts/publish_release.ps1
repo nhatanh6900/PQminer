@@ -6,7 +6,7 @@ param(
     [string]$Title,
 
     [string]$Notes = "",
-    [string]$RepoRoot = "C:\Users\ng\.gemini\antigravity\scratch\PQminer-opensource",
+    [string]$RepoRoot = "",
     [string]$RepoSlug = "nhatanh6900/PQminer",
     [string]$Branch = "main",
     [string]$NebBin = "/tmp/pqminer_release_stage/v3.1.0-p5/bin/neb-combined-miner",
@@ -19,6 +19,9 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+if ([string]::IsNullOrWhiteSpace($RepoRoot)) {
+    $RepoRoot = Split-Path -Parent $PSScriptRoot
+}
 
 function Get-GitHubToken {
     $gcm = "C:\Program Files\Git\ucrt64\bin\git-credential-manager.exe"
@@ -291,8 +294,8 @@ rm -rf "$PKG" "$HIVE_PKG"
         default_elec_usd_kwh = 0.0
         gpu_profiles_count   = 37
         benchmarks           = $benchObj
-        auto_update_cmd      = "curl -fsSL https://raw.githubusercontent.com/$RepoSlug/$Branch/scripts/auto_update.sh | bash -s -- --apply --restart"
-        auto_update_cmd_linux = "curl -fsSL https://raw.githubusercontent.com/$RepoSlug/$Branch/scripts/auto_update.sh | bash -s -- --apply --restart"
+        auto_update_cmd      = "curl -fsSL https://raw.githubusercontent.com/$RepoSlug/$Branch/scripts/auto_update.sh | bash -s -- --apply"
+        auto_update_cmd_linux = "curl -fsSL https://raw.githubusercontent.com/$RepoSlug/$Branch/scripts/auto_update.sh | bash -s -- --apply"
         auto_update_cmd_win  = "irm https://raw.githubusercontent.com/$RepoSlug/$Branch/scripts/auto_update.ps1 -OutFile auto_update.ps1; powershell -ExecutionPolicy Bypass -File .\auto_update.ps1 -Apply"
         hiveos_custom_url    = "https://github.com/$RepoSlug/releases/download/$Tag/$assetHiveName"
         assets               = $assetsMap

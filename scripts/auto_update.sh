@@ -5,8 +5,8 @@ set -euo pipefail
 # Designed for both human operators and autonomous rig agents.
 # Usage:
 #   ./auto_update.sh --check
-#   ./auto_update.sh --apply [--restart] [--gpu-profile auto]
-#   curl -fsSL https://raw.githubusercontent.com/nhatanh6900/PQminer/main/scripts/auto_update.sh | bash -s -- --apply --restart
+#   ./auto_update.sh --apply [--gpu-profile auto]
+#   ./auto_update.sh --apply --restart   # requires PQMINER_PEARL_WALLET & PQMINER_NEB_WALLET or profit_guard_config.json
 
 REPO="nhatanh6900/PQminer"
 BRANCH="main"
@@ -58,24 +58,62 @@ API_LATEST_URL="https://api.github.com/repos/${REPO}/releases/latest"
 STATE_FILE="${INSTALL_DIR}/.pqminer_release_state.json"
 
 TMP_DIR="$(mktemp -d)"
-cleanup() { rm -rf "$TMP_DIR"; }
-trap cleanup EXIT
+BACKUP_DIR="${TMP_DIR}/backup"
+mkdir -p "$BACKUP_DIR"
+APPLIED_STARTED=0
+ROLLBACK_NEEDED=0
+
+rollback_and_cleanup() {
+  local rc=$?
+  if [ "$ROLLBACK_NEEDED" -eq 1 ] && [ -f "${BACKUP_DIR}/.list" ]; then
+    echo "[AUTO-UPDATE] ERROR during install (rc=${rc}); rolling back modified files..." >&2
+    while IFS=$'\t' read -r kind dst bak; do
+      [ -z "$dst" ] && continue
+      if [ "$kind" = "EXISTED" ] && [ -f "$bak" ]; then
+        cp -f "$bak" "$dst" || true
+      elif [ "$kind" = "NEW" ]; then
+        rm -f "$dst" || true
+      fi
+    done < "${BACKUP_DIR}/.list"
+  fi
+  rm -rf "$TMP_DIR"
+}
+trap rollback_and_cleanup EXIT
 
 MANIFEST_JSON="${TMP_DIR}/latest.json"
 if ! curl -fsSL --retry 2 --connect-timeout 15 -H "Cache-Control: no-cache" "${LATEST_URL}?ts=$(date +%s)" -o "$MANIFEST_JSON"; then
   echo "[AUTO-UPDATE] WARN raw latest.json fetch failed, trying GitHub Releases API..." >&2
   curl -fsSL --retry 2 --connect-timeout 15 "$API_LATEST_URL" -o "${TMP_DIR}/gh_latest.json"
-  python3 - "${TMP_DIR}/gh_latest.json" "$MANIFEST_JSON" <<'PY'
+  SUMS_URL="$(python3 - "${TMP_DIR}/gh_latest.json" <<'PY'
 import json, sys
 gh = json.load(open(sys.argv[1]))
+sa = next((a for a in gh.get("assets", []) if a.get("name") == "SHA256SUMS.txt"), None)
+print(sa["browser_download_url"] if sa else "")
+PY
+)"
+  if [ -n "$SUMS_URL" ]; then
+    curl -fsSL --retry 2 --connect-timeout 15 "$SUMS_URL" -o "${TMP_DIR}/gh_SHA256SUMS.txt" || true
+  fi
+  python3 - "${TMP_DIR}/gh_latest.json" "$MANIFEST_JSON" "${TMP_DIR}/gh_SHA256SUMS.txt" "$HIVEOS" <<'PY'
+import json, os, re, sys
+gh = json.load(open(sys.argv[1]))
+hiveos = (sys.argv[4] == "1")
+suffix = "-HiveOS.tar.gz" if hiveos else "-Linux-x64.tar.gz"
 assets = {a["name"]: a for a in gh.get("assets", [])}
-tar_a = next((a for n, a in assets.items() if n.endswith("-Linux-x64.tar.gz")), None)
+tar_a = next((a for n, a in assets.items() if n.endswith(suffix)), None)
 if not tar_a:
-    raise SystemExit("No Linux-x64.tar.gz asset in GitHub latest release")
+    raise SystemExit(f"No {suffix} asset in GitHub latest release")
+sha_map = {}
+if os.path.exists(sys.argv[3]):
+    for ln in open(sys.argv[3], encoding="utf-8", errors="ignore"):
+        m = re.match(r"^\s*([0-9a-fA-F]{64})\s+\*?(.+?)\s*$", ln)
+        if m:
+            sha_map[m.group(2)] = m.group(1).lower()
+a_key = "hiveos" if hiveos else "linux_x64"
 out = {
     "tag": gh["tag_name"],
     "code_commit": gh.get("target_commitish", ""),
-    "assets": {"linux_x64": {"name": tar_a["name"], "url": tar_a["browser_download_url"], "sha256": ""}},
+    "assets": {a_key: {"name": tar_a["name"], "url": tar_a["browser_download_url"], "sha256": sha_map.get(tar_a["name"], "")}},
 }
 json.dump(out, open(sys.argv[2], "w"), indent=2)
 PY
@@ -101,9 +139,9 @@ src = m.get("assets", {}).get("source", {})
 tag = m.get("tag", "")
 commit = m.get("code_commit", "")
 url = l64.get("url", "")
-sha = l64.get("sha256", "")
+sha = l64.get("sha256", "").lower()
 src_url = src.get("url", "")
-needs = (tag != cur_tag) or (bool(sha) and bool(cur_sha) and sha != cur_sha)
+needs = (tag != cur_tag) or (sha != cur_sha)
 for k, v in {
     "LATEST_TAG": tag,
     "LATEST_COMMIT": commit,
@@ -127,6 +165,11 @@ if [ "$MODE" = "check" ]; then
   exit 0
 fi
 
+if ! echo "$ASSET_SHA256" | grep -Eq '^[0-9a-f]{64}$'; then
+  echo "[AUTO-UPDATE] ERROR refusing unverified update for ${LATEST_TAG}: missing 64-hex SHA256 digest." >&2
+  exit 3
+fi
+
 if [ "$NEEDS_UPDATE" = "0" ] && [ "$FORCE" -eq 0 ]; then
   echo "[AUTO-UPDATE] Already up to date (${LATEST_TAG}). Pass --force to reinstall."
   exit 0
@@ -135,12 +178,10 @@ fi
 PKG_TGZ="${TMP_DIR}/release-linux-x64.tar.gz"
 DOWNLOAD_OK=0
 if [ -n "$ASSET_URL" ] && curl -fL --retry 3 --connect-timeout 20 -o "$PKG_TGZ" "$ASSET_URL"; then
-  if [ -n "$ASSET_SHA256" ]; then
-    GOT_SHA="$(sha256sum "$PKG_TGZ" | awk '{print $1}')"
-    if [ "$GOT_SHA" != "$ASSET_SHA256" ]; then
-      echo "[AUTO-UPDATE] ERROR sha256 mismatch: expected=$ASSET_SHA256 got=$GOT_SHA" >&2
-      exit 3
-    fi
+  GOT_SHA="$(sha256sum "$PKG_TGZ" | awk '{print $1}')"
+  if [ "$GOT_SHA" != "$ASSET_SHA256" ]; then
+    echo "[AUTO-UPDATE] ERROR sha256 mismatch: expected=$ASSET_SHA256 got=$GOT_SHA" >&2
+    exit 3
   fi
   DOWNLOAD_OK=1
 elif [ "$FALLBACK_BUILD" -eq 1 ]; then
@@ -162,14 +203,38 @@ if [ "$DOWNLOAD_OK" -eq 1 ]; then
     SUB="$(find "${TMP_DIR}/pkg" -mindepth 1 -maxdepth 1 -type d | head -n 1 || true)"
     [ -n "$SUB" ] && PKG_ROOT="$SUB"
   fi
-  if [ -f "${PKG_ROOT}/SHA256SUMS.txt" ]; then
-    (cd "$PKG_ROOT" && sha256sum -c SHA256SUMS.txt)
+  if [ ! -f "${PKG_ROOT}/SHA256SUMS.txt" ]; then
+    echo "[AUTO-UPDATE] ERROR extracted package is missing SHA256SUMS.txt" >&2
+    exit 3
+  fi
+  (cd "$PKG_ROOT" && sha256sum -c SHA256SUMS.txt)
+
+  # Verify staged binaries & unit tests BEFORE overwriting INSTALL_DIR
+  if [ -f "${PKG_ROOT}/bin/neb-combined-miner" ]; then
+    "${PKG_ROOT}/bin/neb-combined-miner" --version >/dev/null
+  fi
+  if [ -f "${PKG_ROOT}/bin/pqminer-v3-hop" ]; then
+    "${PKG_ROOT}/bin/pqminer-v3-hop" --self-test >/dev/null
+  elif [ -f "${PKG_ROOT}/pqminer-v3-hop" ]; then
+    "${PKG_ROOT}/pqminer-v3-hop" --self-test >/dev/null
+  fi
+  if [ -f "${PKG_ROOT}/scripts/test_profit_guard_v110.py" ]; then
+    (cd "${PKG_ROOT}/scripts" && python3 -m unittest test_profit_guard_v110.py >/dev/null)
   fi
 
   mkdir -p "${INSTALL_DIR}/bin" "${INSTALL_DIR}/build" "${INSTALL_DIR}/scripts" "${INSTALL_DIR}/hiveos" "${INSTALL_DIR}/src"
+  ROLLBACK_NEEDED=1
 
   atomic_install() {
     local src="$1" dst="$2" mode="$3"
+    if [ -f "$dst" ]; then
+      local bak="${BACKUP_DIR}/bak_${APPLIED_STARTED}"
+      APPLIED_STARTED=$((APPLIED_STARTED + 1))
+      cp -f "$dst" "$bak"
+      printf 'EXISTED\t%s\t%s\n' "$dst" "$bak" >> "${BACKUP_DIR}/.list"
+    else
+      printf 'NEW\t%s\t-\n' "$dst" >> "${BACKUP_DIR}/.list"
+    fi
     local tmp="${dst}.tmp.$$"
     install -m "$mode" "$src" "$tmp"
     mv -f "$tmp" "$dst"
@@ -192,7 +257,6 @@ if [ "$DOWNLOAD_OK" -eq 1 ]; then
   fi
   [ -f "${INSTALL_DIR}/bin/neb-tess-miner" ] && atomic_install "${INSTALL_DIR}/bin/neb-tess-miner" "${INSTALL_DIR}/build/neb-tess-miner" 0755
 
-  # Keep standard sibling build paths updated too if present on multi-repo / WSL2 setups
   if [ -d "/root/neb_v110_combined/build" ] && [ -f "${PKG_ROOT}/bin/neb-combined-miner" ]; then
     atomic_install "${PKG_ROOT}/bin/neb-combined-miner" "/root/neb_v110_combined/build/neb-combined-miner" 0755
   fi
@@ -214,14 +278,6 @@ if [ "$DOWNLOAD_OK" -eq 1 ]; then
     chmod +x "${INSTALL_DIR}/hiveos/"*.sh 2>/dev/null || true
   fi
 
-  # Run non-GPU self-tests before marking applied
-  if [ -f "${INSTALL_DIR}/bin/pqminer-v3-hop" ]; then
-    "${INSTALL_DIR}/bin/pqminer-v3-hop" --self-test
-  fi
-  if [ -f "${INSTALL_DIR}/scripts/test_profit_guard_v110.py" ]; then
-    (cd "${INSTALL_DIR}/scripts" && python3 -m unittest test_profit_guard_v110.py >/dev/null)
-  fi
-
   python3 - "$STATE_FILE" "$LATEST_TAG" "$LATEST_COMMIT" "$ASSET_SHA256" "${PKG_ROOT}/release_manifest.json" "$HIVEOS" <<'PY'
 import json, os, sys, time
 key = "hiveos_sha256" if sys.argv[6] == "1" else "linux_x64_sha256"
@@ -240,10 +296,21 @@ tmp = sys.argv[1] + ".tmp"
 json.dump(out, open(tmp, "w"), indent=2)
 os.replace(tmp, sys.argv[1])
 PY
+  ROLLBACK_NEEDED=0
   echo "[AUTO-UPDATE] Applied release ${LATEST_TAG} cleanly to ${INSTALL_DIR}"
 fi
 
 if [ "$RESTART" -eq 1 ]; then
+  CFG_JSON="${INSTALL_DIR}/profit_guard_config.json"
+  HAS_ENV_WALLETS=0
+  if [ -n "${PQMINER_PEARL_WALLET:-}" ] && [ -n "${PQMINER_NEB_WALLET:-}" ]; then
+    HAS_ENV_WALLETS=1
+  fi
+  if [ ! -f "$CFG_JSON" ] && [ "$HAS_ENV_WALLETS" -eq 0 ]; then
+    echo "[AUTO-UPDATE] WARN skipping --restart: configure PQMINER_PEARL_WALLET & PQMINER_NEB_WALLET (or ${CFG_JSON}) before starting profit_guard_v110.py." >&2
+    exit 0
+  fi
+
   echo "[AUTO-UPDATE] Restarting profit_guard_v110.py --gpu-profile ${GPU_PROFILE}..."
   if [ -x "${INSTALL_DIR}/stop_dual.sh" ]; then
     bash "${INSTALL_DIR}/stop_dual.sh" || true
@@ -258,11 +325,10 @@ if [ "$RESTART" -eq 1 ]; then
   PREF_BIN="${INSTALL_DIR}/bin/neb-tess-miner"
   [ -x /root/neb_v110_combined/build/neb-combined-miner ] && COMB_BIN="/root/neb_v110_combined/build/neb-combined-miner"
   [ -x /root/pqminer_v3_hop/build/pqminer-v3-hop ] && PQHOP_BIN="/root/pqminer_v3_hop/build/pqminer-v3-hop"
+  PG_ARGS=(--gpu-profile "$GPU_PROFILE" --combined-bin "$COMB_BIN" --pqhop-bin "$PQHOP_BIN" --prefork-bin "$PREF_BIN")
+  [ -f "$CFG_JSON" ] && PG_ARGS+=(--config "$CFG_JSON")
   nohup python3 "${INSTALL_DIR}/profit_guard_v110.py" \
-    --gpu-profile "$GPU_PROFILE" \
-    --combined-bin "$COMB_BIN" \
-    --pqhop-bin "$PQHOP_BIN" \
-    --prefork-bin "$PREF_BIN" \
+    "${PG_ARGS[@]}" \
     >"${INSTALL_DIR}/profit_guard_v110.log" 2>&1 &
   NEW_PID=$!
   echo "$NEW_PID" > "${INSTALL_DIR}/.profit_guard.pid"

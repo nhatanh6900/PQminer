@@ -89,10 +89,7 @@ DEFAULT_PEARL_POOLS: Tuple[str, ...] = (
     "stratum+ssl://jp.pearl.herominers.com:1200",
     "stratum+ssl://hk.pearl.herominers.com:1200",
 )
-DEFAULT_PEARL_WALLET = (
-    "prl1pd8kf68ql9lhyh3c43r5spe3d9zktuphvmk5pyl9l0rqaq4ul3dkqacdfp7.home5070ti"
-)
-
+DEFAULT_PEARL_WALLET = ""
 DEFAULT_NEB_POOLS: Tuple[str, ...] = (
     "tls://fast-hk1.innovlab.cc:4370",
 )
@@ -103,9 +100,7 @@ DEFAULT_NEB_FAILOVER_POOLS: Tuple[str, ...] = (
     "tls://hk.lproute.com:3370",
     "tls://neb.2miners.com:19494",
 )
-DEFAULT_NEB_WALLET = (
-    "neb1en3hq6qx4yzwm03s6zr800j4n6akle246lxh6hzum00c7cjs8wnql55spw.home5070ti"
-)
+DEFAULT_NEB_WALLET = ""
 
 CUDA_BAD_MARKERS: Tuple[str, ...] = (
     "CUDA unknown error",
@@ -2117,9 +2112,10 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> GuardConfig:
         help="Keep neb-combined-miner warm in ASERT-YIELD post-30420 when PURE Pearl is active",
     )
 
-    parser.add_argument("--pearl-wallet", default=DEFAULT_PEARL_WALLET)
+    parser.add_argument("--config", default="", help="Optional JSON config file (e.g. smart_dual_config.json)")
+    parser.add_argument("--pearl-wallet", default=None, help="Pearl payout wallet (or env PQMINER_PEARL_WALLET / --config)")
     parser.add_argument("--pearl-pool", action="append", default=None)
-    parser.add_argument("--neb-wallet", default=DEFAULT_NEB_WALLET)
+    parser.add_argument("--neb-wallet", default=None, help="NEB payout wallet (or env PQMINER_NEB_WALLET / --config)")
     parser.add_argument(
         "--neb-password",
         default="pps",
@@ -2207,6 +2203,33 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> GuardConfig:
     if force_mode not in ("PURE", "DUAL", "NEB"):
         force_mode = ""
 
+    cfg_data: Dict[str, object] = {}
+    if ns.config:
+        try:
+            with open(ns.config, "r", encoding="utf-8") as cf:
+                loaded = json.load(cf)
+            if not isinstance(loaded, dict):
+                raise ValueError("config root must be a JSON object")
+            cfg_data = loaded
+        except Exception as exc:
+            raise SystemExit(f"ERROR failed to load --config '{ns.config}': {exc}") from exc
+
+    pearl_wallet = ns.pearl_wallet
+    if pearl_wallet is None:
+        pearl_wallet = str(
+            cfg_data.get("pearl_wallet")
+            or cfg_data.get("PearlWallet")
+            or os.environ.get("PQMINER_PEARL_WALLET", DEFAULT_PEARL_WALLET)
+        ).strip()
+    neb_wallet = ns.neb_wallet
+    if neb_wallet is None:
+        neb_wallet = str(
+            cfg_data.get("neb_wallet")
+            or cfg_data.get("NebWallet")
+            or os.environ.get("PQMINER_NEB_WALLET", DEFAULT_NEB_WALLET)
+        ).strip()
+    pearl_api_key = ns.pearl_api_key or str(cfg_data.get("pearl_api_key") or cfg_data.get("ApiKey") or "")
+
     return GuardConfig(
         gpu_profile=profile_key,
         gpu_id=ns.gpu,
@@ -2231,13 +2254,13 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> GuardConfig:
         pause_mode=pause_mode,
         pearl_proc_name=pearl_proc_name,
         pearl_api_port=ns.pearl_api_port,
-        pearl_api_key=ns.pearl_api_key,
+        pearl_api_key=pearl_api_key,
         pearl_ctl_sock=ctl_sock,
         neb_keep_warm=ns.neb_keep_warm,
         pearl_pools=ns.pearl_pool if ns.pearl_pool else list(DEFAULT_PEARL_POOLS),
-        pearl_wallet=ns.pearl_wallet,
+        pearl_wallet=pearl_wallet,
         neb_pools=ns.neb_pool if ns.neb_pool else list(DEFAULT_NEB_POOLS),
-        neb_wallet=ns.neb_wallet,
+        neb_wallet=neb_wallet,
         neb_password=ns.neb_password,
         neb_failover_pools=failover_pools,
         neb_failover_wallet=ns.neb_failover_wallet,
@@ -2449,8 +2472,29 @@ def run_guard(cfg: GuardConfig) -> int:
     return 0
 
 
+def validate_wallets(cfg: GuardConfig) -> None:
+    """Fail closed unless explicit non-placeholder Pearl and NEB wallets are configured."""
+    placeholders = ("YOUR_", "<YOUR_", "<VI_")
+    pw = (cfg.pearl_wallet or "").strip()
+    nw = (cfg.neb_wallet or "").strip()
+    if not pw or any(p in pw for p in placeholders) or not pw.startswith("prl1"):
+        raise ValueError(
+            "Missing or invalid Pearl wallet (--pearl-wallet, PQMINER_PEARL_WALLET, or --config; expected prl1...)"
+        )
+    if not nw or any(p in nw for p in placeholders) or not nw.startswith("neb1"):
+        raise ValueError(
+            "Missing or invalid NEB wallet (--neb-wallet, PQMINER_NEB_WALLET, or --config; expected neb1...)"
+        )
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     cfg = parse_args(argv)
+    if not cfg.status_only:
+        try:
+            validate_wallets(cfg)
+        except ValueError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
     return run_guard(cfg)
 
 

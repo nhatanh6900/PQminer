@@ -50,7 +50,7 @@ PTXAS_V=1 make clean all
 ./build/pqminer-v3-hop -c pearl \
   -o stratum+ssl://sg.pearl.herominers.com:1200 \
   -o stratum+ssl://hk.pearl.herominers.com:1200 \
-  -u prl1pd8kf68ql9lhyh3c43r5spe3d9zktuphvmk5pyl9l0rqaq4ul3dkqacdfp7.home5070ti \
+  -u <YOUR_PEARL_WALLET>.rig01 \
   --keepalive -d 0 -i 15 -a 12001 \
   --ctl-sock /tmp/pqminer-v3-hop.sock \
   -f /root/pqminer_v3_hop/pqminer_live.log

@@ -2527,21 +2527,23 @@ __device__ __forceinline__ uint32_t c_chacha8_count_s1_zerooff(
     #undef CQR_LZZ
 
     if constexpr (CTR != 0u) x12 = c_add_s1_fma(x12, CTR, one);
+    // Convert s_b0 once so s_dyn@0 (lut23) and s_dyn@0x400 (combined_filter) fold into LDS.U8 [idx + imm]
+    const uint32_t s_base = (uint32_t)__cvta_generic_to_shared(s_b0);
     auto ld_b = [&](uint32_t u) -> uint32_t {
-        return (uint32_t)s_b0[__umulhi(u, N)];
+        uint32_t idx, val;
+        asm("mul.hi.u32 %0, %1, %2;" : "=r"(idx) : "r"(u), "r"(N));
+        asm("ld.shared.u8 %0, [%1];" : "=r"(val) : "r"(s_base + idx) : "memory");
+        return val;
     };
 
-    uint32_t s0 = ld_b(x12), s1 = ld_b(x13), s2 = ld_b(x14), s3 = ld_b(x15);
-    auto acc4 = [&](uint32_t u0, uint32_t u1, uint32_t u2, uint32_t u3) {
-        s0 = c_add_s1_c_fma(s0, ld_b(u0), one);
-        s1 = c_add_s1_c_fma(s1, ld_b(u1), one);
-        s2 = c_add_s1_c_fma(s2, ld_b(u2), one);
-        s3 = c_add_s1_c_fma(s3, ld_b(u3), one);
-    };
-    acc4(c_add_s1_fma(x0,0x61707865u,one), c_add_s1_fma(x1,0x3320646eu,one), c_add_s1_fma(x2,0x79622d32u,one), c_add_s1_fma(x3,0x6b206574u,one));
-    acc4(c_add_s1_fma(x4,k[0],one),        c_add_s1_fma(x5,k[1],one),        c_add_s1_fma(x6,k[2],one),        c_add_s1_fma(x7,k[3],one));
-    acc4(c_add_s1_fma(x8,k[4],one),        c_add_s1_fma(x9,k[5],one),        c_add_s1_fma(x10,k[6],one),       c_add_s1_fma(x11,k[7],one));
-    return (s0 + s1) + (s2 + s3);
+    const uint32_t t0   = ld_b(x12) + ld_b(x13) + ld_b(x14);
+    const uint32_t b15  = ld_b(x15);
+    const uint32_t t1   = ld_b(c_add_s1_fma(x0,0x61707865u,one)) + ld_b(c_add_s1_fma(x1,0x3320646eu,one)) + ld_b(c_add_s1_fma(x2,0x79622d32u,one));
+    const uint32_t t2   = ld_b(c_add_s1_fma(x3,0x6b206574u,one)) + ld_b(c_add_s1_fma(x4,k[0],one))        + ld_b(c_add_s1_fma(x5,k[1],one));
+    const uint32_t s012 = t0 + t1 + t2;
+    const uint32_t t3   = ld_b(c_add_s1_fma(x6,k[2],one))        + ld_b(c_add_s1_fma(x7,k[3],one))        + ld_b(c_add_s1_fma(x8,k[4],one));
+    const uint32_t t4   = ld_b(c_add_s1_fma(x9,k[5],one))        + ld_b(c_add_s1_fma(x10,k[6],one))       + ld_b(c_add_s1_fma(x11,k[7],one));
+    return s012 + (t3 + t4 + b15);
 }
 
 // ============================================================================
