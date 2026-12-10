@@ -1,66 +1,70 @@
 {
     "schema":  "pqminer.release.v1",
-    "tag":  "v4.4.0-p15-all",
-    "title":  "PQminer v4.4.0-p15-all - Phase 15A lut23 Turbo \u0026 Phase 15B Native Windows Smart Dual",
-    "code_commit":  "f9eab4562c0707ab9d05d7fa3f7ad1f5b9a08905e904dec51942c86dda85d604",
-    "published_at":  "2026-12-10T00:29:07Z",
+    "tag":  "v4.5.0-p16-all",
+    "title":  "PQminer v4.5.0-p16-all - Phase 16A Dual-Pipe \u0026 Silent Windows Watchdog",
+    "code_commit":  "0e126b1cfd46c2714fba4f1d189b9b136cf92bcb4abece167c3b653a1a22183b",
+    "published_at":  "2026-12-10T01:24:56Z",
     "fork_height":  30420,
     "default_elec_usd_kwh":  0,
     "gpu_profiles_count":  37,
     "benchmarks":  {
                        "rtx5070ti":  {
-                                         "hybrid43_eff_mhs":  269.017,
-                                         "hybrid33_eff_mhs":  254.152,
-                                         "hybrid42_eff_mhs":  240.243,
-                                         "cross_l_eff_mhs":  226.651,
-                                         "lut23_eff_mhs":  161.763,
-                                         "lut23_raw_mhs":  13741.28,
-                                         "lut11_raw_mhs":  14430.69,
-                                         "live_h30977_lut23_eff_mhs":  478.32,
-                                         "live_pearl_resume_ths":  187.4
+                                         "hybrid43_eff_mhs":  275.481,
+                                         "hybrid43_all_eff_mhs":  276.493,
+                                         "hybrid33_eff_mhs":  268.668,
+                                         "hybrid42_eff_mhs":  241.882,
+                                         "cross_l_eff_mhs":  233.038,
+                                         "lut23_eff_mhs":  168.023,
+                                         "lut22_eff_mhs":  98.211,
+                                         "ie3_lut3_eff_mhs":  136.364,
+                                         "lut11_raw_mhs":  15273.07,
+                                         "live_h31043_hybrid43_a":  14,
+                                         "live_h31043_hybrid43_r":  0
                                      },
                        "rtx2080_sm75":  {
-                                            "hybrid33_eff_mhs":  74.938,
-                                            "hybrid43_eff_mhs":  71.901,
-                                            "hybrid42_eff_mhs":  69.510,
-                                            "lut23_eff_mhs":  57.713,
-                                            "lut11_raw_mhs":  7044.14,
-                                            "live_h30996_lut23_eff_mhs":  202.94,
-                                            "vram_used_mib":  6404
+                                            "hybrid33_eff_mhs":  75.255,
+                                            "hybrid43_eff_mhs":  72.113,
+                                            "hybrid43_all_eff_mhs":  72.745,
+                                            "hybrid42_eff_mhs":  69.552,
+                                            "lut23_eff_mhs":  57.808,
+                                            "lut11_raw_mhs":  7040.89,
+                                            "live_h31044_cross_l_a":  19,
+                                            "live_h31044_cross_l_r":  0,
+                                            "vram_used_mib":  1754
                                         }
                    },
     "auto_update_cmd":  "curl -fsSL https://raw.githubusercontent.com/nhatanh6900/PQminer/main/scripts/auto_update.sh | bash -s -- --apply --restart",
     "auto_update_cmd_linux":  "curl -fsSL https://raw.githubusercontent.com/nhatanh6900/PQminer/main/scripts/auto_update.sh | bash -s -- --apply --restart",
     "auto_update_cmd_win":  "irm https://raw.githubusercontent.com/nhatanh6900/PQminer/main/scripts/auto_update.ps1 -OutFile auto_update.ps1; powershell -ExecutionPolicy Bypass -File .\\auto_update.ps1 -Apply",
-    "hiveos_custom_url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.4.0-p15-all/PQminer-Release-v4.4.0-p15-all-HiveOS.tar.gz",
+    "hiveos_custom_url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.5.0-p16-all/PQminer-Release-v4.5.0-p16-all-HiveOS.tar.gz",
     "assets":  {
                    "linux_x64":  {
-                                     "name":  "PQminer-Release-v4.4.0-p15-all-Linux-x64.tar.gz",
-                                     "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.4.0-p15-all/PQminer-Release-v4.4.0-p15-all-Linux-x64.tar.gz",
-                                     "sha256":  "a8265083bdda5a8d9af373a7d7a9ad14904dc81c477dc528228eba3cda3d5667",
-                                     "size":  6137885
+                                     "name":  "PQminer-Release-v4.5.0-p16-all-Linux-x64.tar.gz",
+                                     "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.5.0-p16-all/PQminer-Release-v4.5.0-p16-all-Linux-x64.tar.gz",
+                                     "sha256":  "62e83cde82e3054292f00c86f00b4bffab0a8d24bde03f82ffa4d2ac7f42b1fc",
+                                     "size":  6130832
                                  },
                    "hiveos":  {
-                                  "name":  "PQminer-Release-v4.4.0-p15-all-HiveOS.tar.gz",
-                                  "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.4.0-p15-all/PQminer-Release-v4.4.0-p15-all-HiveOS.tar.gz",
-                                  "sha256":  "08bd43b15eed9518ef2e2c704e0dcf9c214762078978b5909ab54568d294037b",
-                                  "size":  6129244
+                                  "name":  "PQminer-Release-v4.5.0-p16-all-HiveOS.tar.gz",
+                                  "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.5.0-p16-all/PQminer-Release-v4.5.0-p16-all-HiveOS.tar.gz",
+                                  "sha256":  "2f6eaa05847f620982f59a1e31cf21b47fb50c424d3e4abc0af2b8b193c46e78",
+                                  "size":  6123148
                               },
                    "source":  {
-                                  "name":  "PQminer-Release-v4.4.0-p15-all-Source.tar.gz",
-                                  "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.4.0-p15-all/PQminer-Release-v4.4.0-p15-all-Source.tar.gz",
-                                  "sha256":  "787e578c6b8bcc9eb73acc4cdd0dfd27fa9f7665e2a6a4c62020e74deeb29313",
-                                  "size":  316534
+                                  "name":  "PQminer-Release-v4.5.0-p16-all-Source.tar.gz",
+                                  "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.5.0-p16-all/PQminer-Release-v4.5.0-p16-all-Source.tar.gz",
+                                  "sha256":  "4fcd0469d541503cc2b1872e29e88b0ec4c7e671f5ec767c5ec475ee108543d1",
+                                  "size":  316608
                               },
                    "sha256sums":  {
                                       "name":  "SHA256SUMS.txt",
-                                      "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.4.0-p15-all/SHA256SUMS.txt"
+                                      "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.5.0-p16-all/SHA256SUMS.txt"
                                   },
                    "win64":  {
-                                 "name":  "PQminer-Release-v4.4.0-p15-all-Win64.zip",
-                                 "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.4.0-p15-all/PQminer-Release-v4.4.0-p15-all-Win64.zip",
-                                 "sha256":  "fc74c2b1a4e568c27419d7adf5d4661936ddbc073f47a162fbfa5827599628fa",
-                                 "size":  5690315
+                                 "name":  "PQminer-Release-v4.5.0-p16-all-Win64.zip",
+                                 "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.5.0-p16-all/PQminer-Release-v4.5.0-p16-all-Win64.zip",
+                                 "sha256":  "aef69dd39dc8cbd815a34b045548aa7616643773d6970e1061c3cc66a982dc3f",
+                                 "size":  5683058
                              }
                }
 }
