@@ -163,12 +163,7 @@ __device__ __forceinline__ uint32_t c_add_imad(uint32_t a, uint32_t b, uint32_t 
 }
 
 __device__ __forceinline__ uint32_t c_add_s1_fma(uint32_t a, uint32_t b, uint32_t one) {
-#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 1000)
-    (void)one;
-    return a + b;
-#else
     return c_add_imad(a, b, one);
-#endif
 }
 
 __device__ __forceinline__ uint32_t c_add_s1_c_fma(uint32_t a, uint32_t b, uint32_t one) {
@@ -725,6 +720,39 @@ __device__ __forceinline__ bool c_b3_combined_le_fast_s1(
 {
     uint32_t cv[8];
     c_b3_combined_block0_s1(d0, d1, cv, k_one);
+    return c_b3_combined_block1_le_s1(cv, key, k_one);
+}
+
+__device__ __forceinline__ void c_b3_combined_block0_s1_rolled(
+    const uint32_t d0[8], const uint32_t d1[8], uint32_t cv[8], uint32_t one)
+{
+    uint32_t m0=d0[0], m1=d0[1], m2=d0[2], m3=d0[3], m4=d0[4], m5=d0[5], m6=d0[6], m7=d0[7];
+    uint32_t m8=d1[0], m9=d1[1], m10=d1[2], m11=d1[3], m12=d1[4], m13=d1[5], m14=d1[6], m15=d1[7];
+    uint32_t v0=0x6A09E667u, v1=0xBB67AE85u, v2=0x3C6EF372u, v3=0xA54FF53Au,
+             v4=0x510E527Fu, v5=0x9B05688Cu, v6=0x1F83D9ABu, v7=0x5BE0CD19u,
+             v8=0x6A09E667u, v9=0xBB67AE85u, v10=0x3C6EF372u, v11=0xA54FF53Au,
+             v12=0u, v13=0u, v14=64u, v15=1u;
+    #pragma unroll 1
+    for (int r = 0; r < 7; ++r) {
+        c_g3_s1_fma(v0,v4,v8,v12,  m0,  m1,  one); c_g3_s1_fma(v1,v5,v9,v13,  m2,  m3,  one);
+        c_g3_s1_fma(v2,v6,v10,v14, m4,  m5,  one); c_g3_s1_fma(v3,v7,v11,v15, m6,  m7,  one);
+        c_g3_s1_fma(v0,v5,v10,v15, m8,  m9,  one); c_g3_s1_fma(v1,v6,v11,v12, m10, m11, one);
+        c_g3_s1_fma(v2,v7,v8,v13,  m12, m13, one); c_g3_s1_fma(v3,v4,v9,v14,  m14, m15, one);
+        if (r != 6) {
+            uint32_t tmp;
+            tmp=m0; m0=m2; m2=m3; m3=m10; m10=m12; m12=m9; m9=m11; m11=m5; m5=tmp;
+            tmp=m1; m1=m6; m6=m4; m4=m7; m7=m13; m13=m14; m14=m15; m15=m8; m8=tmp;
+        }
+    }
+    cv[0]=v0^v8;  cv[1]=v1^v9;  cv[2]=v2^v10; cv[3]=v3^v11;
+    cv[4]=v4^v12; cv[5]=v5^v13; cv[6]=v6^v14; cv[7]=v7^v15;
+}
+
+__device__ __forceinline__ bool c_b3_combined_le_fast_s1_rolled(
+    const uint32_t d0[8], const uint32_t d1[8], const uint32_t key[8], uint32_t k_one)
+{
+    uint32_t cv[8];
+    c_b3_combined_block0_s1_rolled(d0, d1, cv, k_one);
     return c_b3_combined_block1_le_s1(cv, key, k_one);
 }
 
@@ -2401,11 +2429,11 @@ __device__ __forceinline__ uint32_t c_chacha8_extract_selp(
     uint32_t x4=k[0], x5=k[1], x6=k[2], x7=k[3], x8=k[4], x9=k[5], x10=k[6], x11=k[7];
     uint32_t x12=CTR, x13=0u, x14=0u, x15=0u;
     #define CQR_F(a,b,c,d) \
-        a=c_add_s1_fma(a,b,one); d=c_rotr16(d^a); c=c_add_s1_c_fma(c,d,one); b=c_rotl12(b^c); \
-        a=c_add_s1_fma(a,b,one); d=c_rotl8(d^a);  c=c_add_s1_c_fma(c,d,one); b=c_rotl7(b^c);
+        a=c_add_fma(a,b,one); d=c_rotr16(d^a); c=c_add_s1_c_fma(c,d,one); b=c_rotl12(b^c); \
+        a=c_add_fma(a,b,one); d=c_rotl8(d^a);  c=c_add_s1_c_fma(c,d,one); b=c_rotl7(b^c);
     #define CQR_FZ(a,b,c,d) \
-        a=c_add_s1_fma(a,b,one); d=c_rotr16(a);   c=c_add_s1_c_fma(c,d,one); b=c_rotl12(b^c); \
-        a=c_add_s1_fma(a,b,one); d=c_rotl8(d^a);  c=c_add_s1_c_fma(c,d,one); b=c_rotl7(b^c);
+        a=c_add_fma(a,b,one); d=c_rotr16(a);   c=c_add_s1_c_fma(c,d,one); b=c_rotl12(b^c); \
+        a=c_add_fma(a,b,one); d=c_rotl8(d^a);  c=c_add_s1_c_fma(c,d,one); b=c_rotl7(b^c);
     if constexpr (CTR == 0u) { CQR_FZ(x0,x4,x8,x12); } else { CQR_F(x0,x4,x8,x12); }
     CQR_FZ(x1,x5,x9,x13); CQR_FZ(x2,x6,x10,x14); CQR_FZ(x3,x7,x11,x15);
     CQR_F(x0,x5,x10,x15); CQR_F(x1,x6,x11,x12);  CQR_F(x2,x7,x8,x13); CQR_F(x3,x4,x9,x14);
@@ -2418,9 +2446,9 @@ __device__ __forceinline__ uint32_t c_chacha8_extract_selp(
     #undef CQR_FZ
 
     if (CTR) x12 = c_add_s1_c_fma(x12, CTR, one);
-    x0  = c_add_s1_fma(x0, 0x61707865u, one);   x1  = c_add_s1_fma(x1, 0x3320646eu, one);
-    x2  = c_add_s1_fma(x2, 0x79622d32u, one);   x3  = c_add_s1_fma(x3, 0x6b206574u, one);
-    x4  = c_add_s1_fma(x4, k[0], one);          x5  = c_add_s1_fma(x5, k[1], one);
+    x0  = c_add_fma(x0, 0x61707865u, one);      x1  = c_add_fma(x1, 0x3320646eu, one);
+    x2  = c_add_fma(x2, 0x79622d32u, one);      x3  = c_add_fma(x3, 0x6b206574u, one);
+    x4  = c_add_fma(x4, k[0], one);             x5  = c_add_fma(x5, k[1], one);
     x6  = c_add_s1_c_fma(x6, k[2], one);        x7  = c_add_s1_c_fma(x7, k[3], one);
     x8  = c_add_s1_c_fma(x8, k[4], one);        x9  = c_add_s1_c_fma(x9, k[5], one);
     x10 = c_add_s1_c_fma(x10, k[6], one);       x11 = c_add_s1_c_fma(x11, k[7], one);
@@ -2448,6 +2476,61 @@ __device__ __forceinline__ uint32_t c_chacha8_extract_selp(
 }
 
 template <uint32_t CTR, int KMAX>
+__device__ __forceinline__ uint32_t c_chacha8_extract_selp_rolled(
+    const uint32_t k[8], uint32_t N, const uint32_t *__restrict__ d_bits, uint32_t one,
+    uint32_t &r0, uint32_t &r1, uint32_t &r2, uint32_t &r3)
+{
+    uint32_t x0=0x61707865u, x1=0x3320646eu, x2=0x79622d32u, x3=0x6b206574u;
+    uint32_t x4=k[0], x5=k[1], x6=k[2], x7=k[3], x8=k[4], x9=k[5], x10=k[6], x11=k[7];
+    uint32_t x12=CTR, x13=0u, x14=0u, x15=0u;
+    #define CQR_FR(a,b,c,d) \
+        a=c_add_s1_fma(a,b,one); d=c_rotr16(d^a); c=c_add_s1_c_fma(c,d,one); b=c_rotl12(b^c); \
+        a=c_add_s1_fma(a,b,one); d=c_rotl8(d^a);  c=c_add_s1_c_fma(c,d,one); b=c_rotl7(b^c);
+    #define CQR_FZR(a,b,c,d) \
+        a=c_add_s1_fma(a,b,one); d=c_rotr16(a);   c=c_add_s1_c_fma(c,d,one); b=c_rotl12(b^c); \
+        a=c_add_s1_fma(a,b,one); d=c_rotl8(d^a);  c=c_add_s1_c_fma(c,d,one); b=c_rotl7(b^c);
+    if constexpr (CTR == 0u) { CQR_FZR(x0,x4,x8,x12); } else { CQR_FR(x0,x4,x8,x12); }
+    CQR_FZR(x1,x5,x9,x13); CQR_FZR(x2,x6,x10,x14); CQR_FZR(x3,x7,x11,x15);
+    CQR_FR(x0,x5,x10,x15); CQR_FR(x1,x6,x11,x12);  CQR_FR(x2,x7,x8,x13); CQR_FR(x3,x4,x9,x14);
+    #pragma unroll 1
+    for (int r = 1; r < 4; ++r) {
+        CQR_FR(x0,x4,x8,x12);  CQR_FR(x1,x5,x9,x13);  CQR_FR(x2,x6,x10,x14); CQR_FR(x3,x7,x11,x15);
+        CQR_FR(x0,x5,x10,x15); CQR_FR(x1,x6,x11,x12); CQR_FR(x2,x7,x8,x13);  CQR_FR(x3,x4,x9,x14);
+    }
+    #undef CQR_FR
+    #undef CQR_FZR
+
+    if (CTR) x12 = c_add_s1_c_fma(x12, CTR, one);
+    x0  = c_add_s1_fma(x0, 0x61707865u, one);   x1  = c_add_s1_fma(x1, 0x3320646eu, one);
+    x2  = c_add_s1_fma(x2, 0x79622d32u, one);   x3  = c_add_s1_fma(x3, 0x6b206574u, one);
+    x4  = c_add_s1_fma(x4, k[0], one);          x5  = c_add_s1_fma(x5, k[1], one);
+    x6  = c_add_s1_c_fma(x6, k[2], one);        x7  = c_add_s1_c_fma(x7, k[3], one);
+    x8  = c_add_s1_c_fma(x8, k[4], one);        x9  = c_add_s1_c_fma(x9, k[5], one);
+    x10 = c_add_s1_c_fma(x10, k[6], one);       x11 = c_add_s1_c_fma(x11, k[7], one);
+
+    uint32_t cnt = 0u;
+    #define SELP_CHK2(uval) do { \
+        const uint32_t _idx = __umulhi((uval), N); \
+        const uint32_t _b = (__ldg(&d_bits[_idx >> 5]) >> (_idx & 31u)) & 1u; \
+        if constexpr (KMAX >= 1) r0 = (_b && (cnt == 0u)) ? _idx : r0; \
+        if constexpr (KMAX >= 2) r1 = (_b && (cnt == 1u)) ? _idx : r1; \
+        if constexpr (KMAX >= 3) r2 = (_b && (cnt == 2u)) ? _idx : r2; \
+        if constexpr (KMAX >= 4) r3 = (_b && (cnt == 3u)) ? _idx : r3; \
+        cnt += _b; \
+    } while (0)
+
+    SELP_CHK2(x12); SELP_CHK2(x13); SELP_CHK2(x14); SELP_CHK2(x15);
+    asm("" : "+r"(cnt));
+    SELP_CHK2(x0);  SELP_CHK2(x1);  SELP_CHK2(x2);  SELP_CHK2(x3);
+    asm("" : "+r"(cnt));
+    SELP_CHK2(x4);  SELP_CHK2(x5);  SELP_CHK2(x6);  SELP_CHK2(x7);
+    asm("" : "+r"(cnt));
+    SELP_CHK2(x8);  SELP_CHK2(x9);  SELP_CHK2(x10); SELP_CHK2(x11);
+    #undef SELP_CHK2
+    return cnt;
+}
+
+template <uint32_t CTR, int KMAX>
 __device__ __forceinline__ uint32_t c_chacha8_extract_selp_smem(
     const uint32_t k[8], uint32_t N, const uint8_t *__restrict__ s_b0, uint32_t one,
     uint32_t &r0, uint32_t &r1, uint32_t &r2, uint32_t &r3)
@@ -2456,11 +2539,11 @@ __device__ __forceinline__ uint32_t c_chacha8_extract_selp_smem(
     uint32_t x4=k[0], x5=k[1], x6=k[2], x7=k[3], x8=k[4], x9=k[5], x10=k[6], x11=k[7];
     uint32_t x12=CTR, x13=0u, x14=0u, x15=0u;
     #define CQR_FS(a,b,c,d) \
-        a=c_add_s1_fma(a,b,one); d=c_rotr16(d^a); c=c_add_s1_c_fma(c,d,one); b=c_rotl12(b^c); \
-        a=c_add_s1_fma(a,b,one); d=c_rotl8(d^a);  c=c_add_s1_c_fma(c,d,one); b=c_rotl7(b^c);
+        a=c_add_fma(a,b,one); d=c_rotr16(d^a); c=c_add_s1_c_fma(c,d,one); b=c_rotl12(b^c); \
+        a=c_add_fma(a,b,one); d=c_rotl8(d^a);  c=c_add_s1_c_fma(c,d,one); b=c_rotl7(b^c);
     #define CQR_FZS(a,b,c,d) \
-        a=c_add_s1_fma(a,b,one); d=c_rotr16(a);   c=c_add_s1_c_fma(c,d,one); b=c_rotl12(b^c); \
-        a=c_add_s1_fma(a,b,one); d=c_rotl8(d^a);  c=c_add_s1_c_fma(c,d,one); b=c_rotl7(b^c);
+        a=c_add_fma(a,b,one); d=c_rotr16(a);   c=c_add_s1_c_fma(c,d,one); b=c_rotl12(b^c); \
+        a=c_add_fma(a,b,one); d=c_rotl8(d^a);  c=c_add_s1_c_fma(c,d,one); b=c_rotl7(b^c);
     if constexpr (CTR == 0u) { CQR_FZS(x0,x4,x8,x12); } else { CQR_FS(x0,x4,x8,x12); }
     CQR_FZS(x1,x5,x9,x13); CQR_FZS(x2,x6,x10,x14); CQR_FZS(x3,x7,x11,x15);
     CQR_FS(x0,x5,x10,x15); CQR_FS(x1,x6,x11,x12);  CQR_FS(x2,x7,x8,x13); CQR_FS(x3,x4,x9,x14);
@@ -2473,9 +2556,9 @@ __device__ __forceinline__ uint32_t c_chacha8_extract_selp_smem(
     #undef CQR_FZS
 
     if (CTR) x12 = c_add_s1_c_fma(x12, CTR, one);
-    x0  = c_add_s1_fma(x0, 0x61707865u, one);   x1  = c_add_s1_fma(x1, 0x3320646eu, one);
-    x2  = c_add_s1_fma(x2, 0x79622d32u, one);   x3  = c_add_s1_fma(x3, 0x6b206574u, one);
-    x4  = c_add_s1_fma(x4, k[0], one);          x5  = c_add_s1_fma(x5, k[1], one);
+    x0  = c_add_fma(x0, 0x61707865u, one);      x1  = c_add_fma(x1, 0x3320646eu, one);
+    x2  = c_add_fma(x2, 0x79622d32u, one);      x3  = c_add_fma(x3, 0x6b206574u, one);
+    x4  = c_add_fma(x4, k[0], one);             x5  = c_add_fma(x5, k[1], one);
     x6  = c_add_s1_c_fma(x6, k[2], one);        x7  = c_add_s1_c_fma(x7, k[3], one);
     x8  = c_add_s1_c_fma(x8, k[4], one);        x9  = c_add_s1_c_fma(x9, k[5], one);
     x10 = c_add_s1_c_fma(x10, k[6], one);       x11 = c_add_s1_c_fma(x11, k[7], one);
@@ -2500,6 +2583,46 @@ __device__ __forceinline__ uint32_t c_chacha8_extract_selp_smem(
     SELP_SM(x8);  SELP_SM(x9);  SELP_SM(x10); SELP_SM(x11);
     #undef SELP_SM
     return cnt;
+}
+
+template <uint32_t CTR>
+__device__ __forceinline__ void c_chacha8_s1_block(
+    const uint32_t k[8], uint32_t one, uint32_t y[16])
+{
+    uint32_t x0=0x61707865u, x1=0x3320646eu, x2=0x79622d32u, x3=0x6b206574u;
+    uint32_t x4=k[0], x5=k[1], x6=k[2], x7=k[3], x8=k[4], x9=k[5], x10=k[6], x11=k[7];
+    uint32_t x12=CTR, x13=0u, x14=0u, x15=0u;
+    #define CQR_LZ(a,b,c,d) \
+        a=c_add_s1_fma(a,b,one); d=c_rotr16(d^a); c=c_add_s1_c_fma(c,d,one); b=c_rotl12(b^c); \
+        a=c_add_s1_fma(a,b,one); d=c_rotl8(d^a);  c=c_add_s1_c_fma(c,d,one); b=c_rotl7(b^c);
+    #define CQR_LZZ(a,b,c,d) \
+        a=c_add_s1_fma(a,b,one); d=c_rotr16(a);   c=c_add_s1_c_fma(c,d,one); b=c_rotl12(b^c); \
+        a=c_add_s1_fma(a,b,one); d=c_rotl8(d^a);  c=c_add_s1_c_fma(c,d,one); b=c_rotl7(b^c);
+    if constexpr (CTR == 0u) { CQR_LZZ(x0,x4,x8,x12); } else { CQR_LZ(x0,x4,x8,x12); }
+    CQR_LZZ(x1,x5,x9,x13); CQR_LZZ(x2,x6,x10,x14); CQR_LZZ(x3,x7,x11,x15);
+    CQR_LZ(x0,x5,x10,x15); CQR_LZ(x1,x6,x11,x12);  CQR_LZ(x2,x7,x8,x13); CQR_LZ(x3,x4,x9,x14);
+    #pragma unroll
+    for (int r = 1; r < 4; ++r) {
+        CQR_LZ(x0,x4,x8,x12);  CQR_LZ(x1,x5,x9,x13);  CQR_LZ(x2,x6,x10,x14); CQR_LZ(x3,x7,x11,x15);
+        CQR_LZ(x0,x5,x10,x15); CQR_LZ(x1,x6,x11,x12); CQR_LZ(x2,x7,x8,x13);  CQR_LZ(x3,x4,x9,x14);
+    }
+    #undef CQR_LZ
+    #undef CQR_LZZ
+
+    if constexpr (CTR != 0u) x12 = c_add_s1_fma(x12, CTR, one);
+    y[0]  = c_add_s1_fma(x0,  0x61707865u, one);
+    y[1]  = c_add_s1_fma(x1,  0x3320646eu, one);
+    y[2]  = c_add_s1_fma(x2,  0x79622d32u, one);
+    y[3]  = c_add_s1_fma(x3,  0x6b206574u, one);
+    y[4]  = c_add_s1_fma(x4,  k[0], one);
+    y[5]  = c_add_s1_fma(x5,  k[1], one);
+    y[6]  = c_add_s1_fma(x6,  k[2], one);
+    y[7]  = c_add_s1_fma(x7,  k[3], one);
+    y[8]  = c_add_s1_fma(x8,  k[4], one);
+    y[9]  = c_add_s1_fma(x9,  k[5], one);
+    y[10] = c_add_s1_fma(x10, k[6], one);
+    y[11] = c_add_s1_fma(x11, k[7], one);
+    y[12] = x12; y[13] = x13; y[14] = x14; y[15] = x15;
 }
 
 template <uint32_t CTR>
@@ -3116,34 +3239,43 @@ __global__ void NEB_STAGE1_LB(S1_MODE == S1_FUSED_K11 || S1_MODE == S1_FUSED_LUT
 // - Zero live key/ChaCha state across __noinline__ drain (4 blk/SM, <=64r, 0 B spill)
 // - Hoists d_pair0 evict-first load BEFORE ChaCha8<1> + PURE IADD3 on sm_120
 // ============================================================================
+__device__ __forceinline__ uint32_t c_lds_u32(uint32_t addr) {
+    uint32_t v;
+    asm volatile("ld.shared.u32 %0, [%1];" : "=r"(v) : "r"(addr) : "memory");
+    return v;
+}
+__device__ __forceinline__ void c_sts_u32(uint32_t addr, uint32_t v) {
+    asm volatile("st.shared.u32 [%0], %1;" : : "r"(addr), "r"(v) : "memory");
+}
+
 template <bool SMALL_L2 = false>
 static __device__ __noinline__ bool c_lut23_eval_slot(
     bool active,
     uint32_t nonce,
+    uint32_t packed_r0,
     uint32_t no_key_mask,
     uint32_t k_one,
-    const uint8_t *__restrict__ s_b0,
-    const uint32_t *__restrict__ wq_k,
+    uint32_t s_wq_k_lane,
     uint32_t lane)
 {
     if (!active) return false;
 
     uint32_t key[8];
     if constexpr (SMALL_L2) {
-        (void)no_key_mask; (void)wq_k; (void)lane;
+        (void)no_key_mask; (void)s_wq_k_lane; (void)lane;
         c_b3_header_key_s1(c_pre, nonce, key, k_one);
     } else {
         if ((no_key_mask >> lane) & 1u) {
             c_b3_header_key_s1(c_pre, nonce, key, k_one);
         } else {
             #pragma unroll
-            for (int j = 0; j < 8; ++j) key[j] = wq_k[j * 32u + lane];
+            for (int j = 0; j < 8; ++j) key[j] = c_lds_u32(s_wq_k_lane + (uint32_t)j * 128u);
         }
     }
 
-    // Slot 1 FIRST + overlap dig1 load with ChaCha8<0>!
+    // Slot 1 via rolled ChaCha8<1> (smaller I-cache)
     uint32_t r0 = 0u, r1 = 0u, r2 = 0u, r3 = 0u;
-    const uint32_t k1 = c_chacha8_extract_selp<1u, 3>(key, c_lut23.N1, c_lut23.d_bits1, k_one, r0, r1, r2, r3);
+    const uint32_t k1 = c_chacha8_extract_selp_rolled<1u, 3>(key, c_lut23.N1, c_lut23.d_bits1, k_one, r0, r1, r2, r3);
     if (k1 > 3u) return false;
 
     uint32_t c0 = 0u, c1 = 0u, c2 = 0u;
@@ -3177,23 +3309,24 @@ static __device__ __noinline__ bool c_lut23_eval_slot(
         c_ld_pair0_32B_p5(&c_lut23.d_triple1[neb_triple_idx(c0, c1, c2) * 8ull], dig1);
     }
 
-    // Slot 0 via zero-offset SMEM s_b0
-    const uint32_t k0 = c_chacha8_extract_selp_smem<0u, 2>(key, c_lut23.N0, s_b0, k_one, r0, r1, r2, r3);
-    if (k0 > 2u) return false;
+    // Slot 0 via unpacked (k0, r0, r1) from Stage-1
+    const uint32_t k0 = packed_r0 & 3u;
+    const uint32_t s0_r0 = (packed_r0 >> 2) & 0x3FFFu;
+    const uint32_t s0_r1 = (packed_r0 >> 16) & 0x3FFFu;
 
     uint32_t dig0[8];
     if (k0 == 0u) {
         #pragma unroll
         for (int j = 0; j < 8; ++j) dig0[j] = c_D0[j];
     } else {
-        uint32_t b0 = (uint32_t)__ldg(&c_lut23.d_aid0[r0]);
+        uint32_t b0 = (uint32_t)__ldg(&c_lut23.d_aid0[s0_r0]);
         if (k0 == 1u) {
             const uint4 *sp = reinterpret_cast<const uint4*>(&c_lut23.d_single0[(size_t)b0 * 8u]);
             const uint4 v0 = __ldg(&sp[0]), v1 = __ldg(&sp[1]);
             dig0[0]=v0.x; dig0[1]=v0.y; dig0[2]=v0.z; dig0[3]=v0.w;
             dig0[4]=v1.x; dig0[5]=v1.y; dig0[6]=v1.z; dig0[7]=v1.w;
         } else {
-            uint32_t b1 = (uint32_t)__ldg(&c_lut23.d_aid0[r1]);
+            uint32_t b1 = (uint32_t)__ldg(&c_lut23.d_aid0[s0_r1]);
             if (b0 > b1) { uint32_t t = b0; b0 = b1; b1 = t; }
             c_ld_pair0_32B_p5(&c_lut23.d_pair0[neb_pair_idx(b0, b1, c_lut23.M0) * 8ull], dig0);
         }
@@ -3222,9 +3355,10 @@ __global__ void __launch_bounds__(256, 4) k_stage1_lut23_fused(
     for (uint32_t i = threadIdx.x; i < N0; i += 256u) s_dyn[i] = d_bytes0[i];
     __syncthreads();
 
-    uint32_t *s_wq_nonce = reinterpret_cast<uint32_t*>(s_dyn + n0_al); // 8 * 32 * 4 = 1,024 B
-    uint32_t *wq_n = s_wq_nonce + warp * 32u;
-    uint32_t *wq_k = SMALL_L2 ? nullptr : (s_wq_nonce + 256u + warp * 256u); // 8 * 8 * 32 * 4 = 8,192 B (stride 32 bank-free)
+    const uint32_t s_base = (uint32_t)__cvta_generic_to_shared(s_dyn);
+    const uint32_t s_wq_n = s_base + n0_al + warp * 128u;                         // +0: wq_n (1024 B), +1024: packed_r (1024 B)
+    const uint32_t s_wq_k = SMALL_L2 ? 0u : (s_base + n0_al + 2048u + warp * 1024u); // 8,192 B (stride 32 bank-free)
+    const uint32_t s_wq_k_lane = SMALL_L2 ? 0u : (s_wq_k + lane * 4u);
 
     uint32_t w_cnt = 0u;
     uint32_t no_key_mask = 0u;
@@ -3245,16 +3379,46 @@ __global__ void __launch_bounds__(256, 4) k_stage1_lut23_fused(
         const bool valid = (it < full_iters) || (tid_global < rem_count);
         bool pass_first = false;
         uint32_t ks0=0u, ks1=0u, ks2=0u, ks3=0u, ks4=0u, ks5=0u, ks6=0u, ks7=0u;
+        uint32_t packed_r = 0u;
         if (valid) {
             uint32_t key[8];
             c_b3_header_key_s1(pre, nonce, key, k_one);
-            const uint32_t cnt0 = c_chacha8_count_s1_zerooff<0u>(key, N0, s_dyn, k_one);
+            uint32_t y[16];
+            c_chacha8_s1_block<0u>(key, k_one, y);
+            auto ld_b = [&](uint32_t u) -> uint32_t {
+                uint32_t idx, val;
+                asm("mul.hi.u32 %0, %1, %2;" : "=r"(idx) : "r"(u), "r"(N0));
+                asm("ld.shared.u8 %0, [%1];" : "=r"(val) : "r"(s_base + idx) : "memory");
+                return val;
+            };
+            const uint32_t t0   = ld_b(y[12]) + ld_b(y[13]) + ld_b(y[14]);
+            const uint32_t b15  = ld_b(y[15]);
+            const uint32_t t1   = ld_b(y[0])  + ld_b(y[1])  + ld_b(y[2]);
+            const uint32_t t2   = ld_b(y[3])  + ld_b(y[4])  + ld_b(y[5]);
+            const uint32_t s012 = t0 + t1 + t2;
+            const uint32_t t3   = ld_b(y[6])  + ld_b(y[7])  + ld_b(y[8]);
+            const uint32_t t4   = ld_b(y[9])  + ld_b(y[10]) + ld_b(y[11]);
+            const uint32_t cnt0 = s012 + (t3 + t4 + b15);
             pass_first = (cnt0 <= 2u);
-            if constexpr (!SMALL_L2) {
-                if (pass_first) {
+            if (pass_first) {
+                if constexpr (!SMALL_L2) {
                     ks0=key[0]; ks1=key[1]; ks2=key[2]; ks3=key[3];
                     ks4=key[4]; ks5=key[5]; ks6=key[6]; ks7=key[7];
                 }
+                uint32_t r0 = 0u, r1 = 0u;
+                if (cnt0 > 0u) {
+                    uint32_t c = 0u;
+                    #pragma unroll
+                    for (int wi = 0; wi < 16; ++wi) {
+                        uint32_t idx, b;
+                        asm("mul.hi.u32 %0, %1, %2;" : "=r"(idx) : "r"(y[wi]), "r"(N0));
+                        asm("ld.shared.u8 %0, [%1];" : "=r"(b) : "r"(s_base + idx) : "memory");
+                        r0 = (c == 0u) ? idx : r0;
+                        r1 = (c == 1u) ? idx : r1;
+                        c += b;
+                    }
+                }
+                packed_r = cnt0 | (r0 << 2) | (r1 << 16);
             }
         }
 
@@ -3264,22 +3428,32 @@ __global__ void __launch_bounds__(256, 4) k_stage1_lut23_fused(
             const uint32_t rank = (uint32_t)__popc(pmask & ((1u << lane) - 1u));
             const uint32_t pos  = w_cnt + rank;
             if (pass_first && pos < 32u) {
-                wq_n[pos] = nonce;
+                const uint32_t pos4 = pos * 4u;
+                c_sts_u32(s_wq_n + pos4, nonce);
+                c_sts_u32(s_wq_n + 1024u + pos4, packed_r);
                 if constexpr (!SMALL_L2) {
-                    wq_k[0 * 32u + pos] = ks0; wq_k[1 * 32u + pos] = ks1;
-                    wq_k[2 * 32u + pos] = ks2; wq_k[3 * 32u + pos] = ks3;
-                    wq_k[4 * 32u + pos] = ks4; wq_k[5 * 32u + pos] = ks5;
-                    wq_k[6 * 32u + pos] = ks6; wq_k[7 * 32u + pos] = ks7;
+                    const uint32_t pk = s_wq_k + pos4;
+                    c_sts_u32(pk + 0u * 128u, ks0); c_sts_u32(pk + 1u * 128u, ks1);
+                    c_sts_u32(pk + 2u * 128u, ks2); c_sts_u32(pk + 3u * 128u, ks3);
+                    c_sts_u32(pk + 4u * 128u, ks4); c_sts_u32(pk + 5u * 128u, ks5);
+                    c_sts_u32(pk + 6u * 128u, ks6); c_sts_u32(pk + 7u * 128u, ks7);
                 }
             }
             const uint32_t new_cnt = w_cnt + pcnt;
             __syncwarp();
             if (new_cnt >= 32u) {
-                const bool ok = c_lut23_eval_slot<SMALL_L2>(true, wq_n[lane], no_key_mask, k_one, s_dyn, wq_k, lane);
+                const uint32_t lane4 = lane * 4u;
+                const bool ok = c_lut23_eval_slot<SMALL_L2>(
+                    true, c_lds_u32(s_wq_n + lane4), c_lds_u32(s_wq_n + 1024u + lane4),
+                    no_key_mask, k_one, s_wq_k_lane, lane);
                 const uint32_t om = __ballot_sync(0xFFFFFFFFu, ok);
                 if (om) fused_eval += (uint32_t)__popc(om);
                 __syncwarp();
-                if (pass_first && pos >= 32u) wq_n[pos - 32u] = nonce;
+                if (pass_first && pos >= 32u) {
+                    const uint32_t ov4 = (pos - 32u) * 4u;
+                    c_sts_u32(s_wq_n + ov4, nonce);
+                    c_sts_u32(s_wq_n + 1024u + ov4, packed_r);
+                }
                 __syncwarp();
                 w_cnt = new_cnt - 32u;
                 if constexpr (!SMALL_L2) {
@@ -3293,8 +3467,10 @@ __global__ void __launch_bounds__(256, 4) k_stage1_lut23_fused(
     }
     if (w_cnt > 0u) {
         const bool active = (lane < w_cnt);
-        const uint32_t qn = active ? wq_n[lane] : 0u;
-        const bool ok = c_lut23_eval_slot<SMALL_L2>(active, qn, no_key_mask, k_one, s_dyn, wq_k, lane);
+        const uint32_t lane4 = lane * 4u;
+        const uint32_t qn = active ? c_lds_u32(s_wq_n + lane4) : 0u;
+        const uint32_t qr = active ? c_lds_u32(s_wq_n + 1024u + lane4) : 0u;
+        const bool ok = c_lut23_eval_slot<SMALL_L2>(active, qn, qr, no_key_mask, k_one, s_wq_k_lane, lane);
         const uint32_t om = __ballot_sync(0xFFFFFFFFu, ok);
         if (om) fused_eval += (uint32_t)__popc(om);
     }
@@ -5468,6 +5644,7 @@ struct CombinedEngine {
     int sm_major = 0;
     int sm_minor = 0;
     size_t l2_bytes = 0;
+    size_t total_vram_bytes = 0;
     size_t l2_pin_cap = 0;
     size_t l2_max_win = 0;
     bool small_l2 = false;
@@ -5674,6 +5851,7 @@ static CombinedEngine *comb_init_common(
     e->sm_major = prop.major;
     e->sm_minor = prop.minor;
     e->l2_bytes = (size_t)prop.l2CacheSize;
+    e->total_vram_bytes = (size_t)prop.totalGlobalMem;
     e->small_l2 = (e->sm_major < 8) || (e->l2_bytes <= 8ull * 1024ull * 1024ull);
     if (e->sm_major >= 8 && prop.persistingL2CacheMaxSize > 0) {
         const size_t target_cap = std::max<size_t>(16ull * 1024ull * 1024ull, e->l2_bytes / 2ull);
@@ -5962,7 +6140,8 @@ double comb_build_slot_gpu(
         CK(cudaSetDevice(e->gpu_id));
         if (sg.d_pair_cap_M < sg.M) {
             if (sg.d_pair) { cudaFree(sg.d_pair); sg.d_pair = nullptr; sg.d_pair_cap_M = 0; }
-            uint32_t alloc_M = std::min(MAX_M_PAIR, std::max(sg.M + 256u, (slot == 1) ? 2560u : 6144u));
+            const bool vram_8g = (e->total_vram_bytes > 0 && e->total_vram_bytes <= (9ull << 30));
+            uint32_t alloc_M = std::min(MAX_M_PAIR, vram_8g ? (sg.M + 128u) : std::max(sg.M + 256u, (slot == 1) ? 2560u : 6144u));
             size_t pairs = (size_t)alloc_M * (size_t)(alloc_M + 1u) / 2ull;
             if (cudaMalloc(&sg.d_pair, pairs * 32ull) != cudaSuccess) {
                 cudaGetLastError();
@@ -6098,7 +6277,8 @@ double comb_build_slot_gpu(
         bool alloc_ok = (sg.d_pair_cap_M >= M);
         if (!alloc_ok) {
             if (sg.d_pair) { cudaFree(sg.d_pair); sg.d_pair = nullptr; sg.d_pair_cap_M = 0; }
-            uint32_t alloc_M = std::min(MAX_M_PAIR, std::max(M + 256u, (slot == 1) ? 2560u : 6144u));
+            const bool vram_8g = (e->total_vram_bytes > 0 && e->total_vram_bytes <= (9ull << 30));
+            uint32_t alloc_M = std::min(MAX_M_PAIR, vram_8g ? (M + 128u) : std::max(M + 256u, (slot == 1) ? 2560u : 6144u));
             size_t pairs = (size_t)alloc_M * (size_t)(alloc_M + 1u) / 2ull;
             if (cudaMalloc(&sg.d_pair, pairs * 32ull) == cudaSuccess) {
                 sg.d_pair_cap_M = alloc_M;
@@ -6269,13 +6449,14 @@ static uint32_t comb_calc_triple_R1(const CombinedEngine *e, uint32_t M1) {
     }
     const size_t cur_triple_b = e->s[1].d_triple_cap_entries * 32ull;
     const size_t eff_free = free_b + cur_triple_b;
-    size_t reserve = std::max<size_t>(768ull << 20, total_b / 10ull);
+    const bool vram_8g = (total_b <= (9ull << 30)) || (e->total_vram_bytes > 0 && e->total_vram_bytes <= (9ull << 30));
+    size_t reserve = vram_8g ? (256ull << 20) : std::max<size_t>(768ull << 20, total_b / 10ull);
     if (!e->s[0].has_pair && e->s[0].M > 0u && e->s[0].M <= MAX_M_PAIR) {
-        const uint32_t am0 = std::min(MAX_M_PAIR, std::max(e->s[0].M + 256u, 6144u));
+        const uint32_t am0 = std::min(MAX_M_PAIR, vram_8g ? (e->s[0].M + 128u) : std::max(e->s[0].M + 256u, 6144u));
         reserve += ((size_t)am0 * (size_t)(am0 + 1u) / 2ull) * 32ull;
     }
     if (!e->s[1].has_pair && e->s[1].M > 0u && e->s[1].M <= MAX_M_PAIR) {
-        const uint32_t am1 = std::min(MAX_M_PAIR, std::max(e->s[1].M + 256u, 2560u));
+        const uint32_t am1 = std::min(MAX_M_PAIR, vram_8g ? (e->s[1].M + 128u) : std::max(e->s[1].M + 256u, 2560u));
         reserve += ((size_t)am1 * (size_t)(am1 + 1u) / 2ull) * 32ull;
     }
     size_t avail = (eff_free > reserve) ? (eff_free - reserve) : 0ull;
@@ -6764,7 +6945,8 @@ uint64_t comb_mine_batch(
         if (sg.M == 0) { sg.has_pair = true; return true; }
         if (sg.d_pair_cap_M < sg.M) {
             if (sg.d_pair) { cudaFree(sg.d_pair); sg.d_pair = nullptr; sg.d_pair_cap_M = 0; }
-            uint32_t alloc_M = std::min(MAX_M_PAIR, std::max(sg.M + 256u, (idx == 1) ? 2560u : 6144u));
+            const bool vram_8g = (e->total_vram_bytes > 0 && e->total_vram_bytes <= (9ull << 30));
+            uint32_t alloc_M = std::min(MAX_M_PAIR, vram_8g ? (sg.M + 128u) : std::max(sg.M + 256u, (idx == 1) ? 2560u : 6144u));
             if (cudaMalloc(&sg.d_pair, ((size_t)alloc_M * (alloc_M + 1u) / 2ull) * 32ull) != cudaSuccess) {
                 cudaGetLastError();
                 alloc_M = sg.M;
@@ -6942,7 +7124,7 @@ uint64_t comb_mine_batch(
             CK(cudaMemsetAsync(e->d_hits, 0, sizeof(uint32_t), e->stream));
             CK(cudaMemsetAsync(&e->qslot[0].d_q_cnts[5], 0, sizeof(uint32_t), e->stream));
             const size_t n0_al = (((size_t)s0.N) + 15u) & ~size_t(15u);
-            const size_t s1_smem = n0_al + 1024u + (e->small_l2 ? 0u : 8192u);
+            const size_t s1_smem = n0_al + 2048u + (e->small_l2 ? 0u : 8192u);
             const void *fn = e->small_l2
                 ? (const void*)k_stage1_lut23_fused<true>
                 : (const void*)k_stage1_lut23_fused<false>;

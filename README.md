@@ -1,6 +1,6 @@
-# PQminer — Open-Source NEB v1.1.0 CUDA Miner & Pearl Smart Dual (`v4.7.1-gpg-ab`)
+# PQminer — Open-Source NEB v1.1.0 CUDA Miner & Pearl Smart Dual (`v4.8.0`)
 
-> **Latest Release / Phiên bản mới nhất:** `v4.7.1-gpg-ab` (Ed25519 GPG Release Signing, Smart Dual Switching Fixes, Honest 3h Crossover A/B vs `suprminer v1.9.83`)
+> **Latest Release / Phiên bản mới nhất:** `v4.8.0` (100% Stage-1 `IMAD` FMA-Pipe Balance, Packed `wq_r`, Rolled `ChaCha8<1>`, & 8 GB `R1` Unlock)
 > **License / Giấy phép:** MIT (100% open source C++17 / CUDA / Python / PowerShell, **0% dev fee** in `neb-combined-miner` & `pqminer-v3-hop`, no telemetry)
 > **Supported GPUs / GPU hỗ trợ:** NVIDIA Consumer GPUs (`sm_75` RTX 20, `sm_86` RTX 30, `sm_89` RTX 40, `sm_120` RTX 50)
 > **Releases:** [GitHub Releases](https://github.com/nhatanh6900/PQminer/releases) | **Manifest:** [`release/latest.json`](release/latest.json) *(64-hex `code_commit` — this repository uses native Git SHA-256 `objectformat=sha256`)*
@@ -17,7 +17,12 @@
 
 1. **100% Open-Source CUDA NEB v1.1.0 Engine (`0%` dev fee):** Inspectable CUDA/PTX implementation for RTX 20/30/40/50 (`sm_75`, `sm_86`, `sm_89`, `sm_120`) alongside a built-in CPU bit-exact verification harness (`test-combined-ref`).
 2. **Automated PRL <-> NEB Smart Dual Switcher:** Continuously prices Pearl (`PRL`, accounting for `1%` HeroMiners pool fee + `2%` PeakMiner dev fee, or `0%` with `pqminer-v3-hop`) vs NEB v1.1.0 using live network difficulty, exact per-block `(M0, M1)` CPU-counted lookup rates, enter/exit hysteresis (`1.15 / 1.00`), and fail-closed stale-price protection. Note: default InnovLab PPS uses `3%` fee; 1% PPLNS pools (HeroMiners / 2Miners / InnovLab `x`) can also be configured via `-NebFee` / `--neb-fee`.
-3. **Hardened Switching & Verified GPG Supply Chain (`v4.7.1-gpg-ab`):**
+3. **What's New in `v4.8.0` (Measured AlphaEvolve Gains over `v4.7.1`):**
+   - **RTX 5070 Ti (`sm_120`) Light-Block `lut23` (`M0=4116, M1=996`):** **`915.97 MH/s`** 2-run average (`936.39 MH/s` peak, `12.75 GH/s` raw scan) vs `790.62 MH/s` in `v4.7.1` (**`+15.85%`**); `heavy_hybrid43` (`M0=5352, M1=1346`) jumped from `257.19` -> **`292.89 MH/s`** (**`+13.9%`**).
+   - **RTX 5060 Ti 8 GB (`sm_120`) Light-Block `lut23`:** **`415.68 MH/s`** vs `375.30 MH/s` (**`+10.76%`**).
+   - **Stage-1 Architecture Upgrades:** 100% 2-op `IMAD` (`mad.lo.u32`) Stage-1 ALU/FMA pipe split, 1 KB SMEM `wq_r` `(k0, r0, r1)` packing (eliminating duplicate `ChaCha8<0>` in `c_lut23_eval_slot`), and rolled `ChaCha8<1>` (`#pragma unroll 1`) with **`0 B` hot spill across `sm_75 / sm_86 / sm_89 / sm_120`**.
+   - **8 GB GPU `R1` VRAM Unlock:** On `<= 9 GiB` GPUs (`RTX 5060 Ti 8G / 2080 / 4060 Ti`), tightens VRAM reserve (`256 MiB`) and right-sizes `d_pair` (`M + 128`) so `d_triple1` reaches full `R1 = 996` (`keep: 7.079% -> 7.346%`, `+3.77%` keep).
+4. **Hardened Switching & Verified GPG Supply Chain:**
    - **Independent Ed25519 GPG Release Signing:** Every release publishes `SHA256SUMS.txt.asc` signed by pinned fingerprint `FFF244B0A4A2B64F4773F3055A75545D7BB619B6` ([`KEYS/pqminer-release-signing.asc`](KEYS/pqminer-release-signing.asc)). Updaters support strict GPG enforcement (`--require-gpg` / `-RequireGpg`).
    - **Fail-Closed Switching & Sticky Resume:** `pearl_pause()` retries HTTP 429/503 responses with progressive backoff (`400ms`, `800ms`, `1200ms`, `1200ms`) and aborts NEB mining if PeakMiner refuses to pause (eliminating dual-miner GPU contention). `pearl_resume()` keeps retrying until HTTP 2xx confirms PeakMiner resumed, backed by a 30s idle-GPU recovery check in `smart_dual_win.ps1`.
    - **Switch Latency Telemetry & Hysteresis:** Every switch writes `smart_dual_switches.csv` (`ts_utc,direction,ok,elapsed_ms,attempts,http_code,height,neb_hold_s`). Default `EnterEdge` is raised from `1.05` -> `1.15` to cover short light-block switch overhead.
@@ -67,9 +72,9 @@ Auto-updater strict GPG verification:
   curl -fsSL https://raw.githubusercontent.com/nhatanh6900/PQminer/main/scripts/auto_update.sh -o auto_update.sh
   chmod +x auto_update.sh && ./auto_update.sh --apply --require-gpg
   ```
-- **HiveOS Custom Miner (`neb_tess_dual_v3`, version `4.7.1`):**
+- **HiveOS Custom Miner (`neb_tess_dual_v3`, version `4.8.0`):**
   ```text
-  https://github.com/nhatanh6900/PQminer/releases/download/v4.7.1-gpg-ab/PQminer-Release-v4.7.1-gpg-ab-HiveOS.tar.gz
+  https://github.com/nhatanh6900/PQminer/releases/download/v4.8.0/PQminer-Release-v4.8.0-HiveOS.tar.gz
   ```
   Pool URL: `fast-hk1.innovlab.cc:4370,hk.innovlab.cc:4370,neb.innovlab.cc:4370`. Place `neb-datasets.bin` at `/hive/miners/custom/neb_tess_dual_v3/Cache/neb-datasets.bin`.
 
@@ -98,7 +103,9 @@ To eliminate single-block luck and hardware differences, both miners ran **simul
 
 | GPU | Arch | `--bench` Snapshot (`M0=5352, M1=1346`) | Power / Efficiency | Live Smoke Test (25–35s, `R=0`) | Parity & Spills |
 | --- | --- | --- | --- | --- | --- |
-| **RTX 5070 Ti** (`3105–3135 MHz`) | `sm_120` | `hybrid43` **257.19 MH/s** / `hybrid33` **252.68 MH/s** / `hybrid42` **248.04 MH/s** / `cross43` **243.99 MH/s** / `lut23` **155.01–169.35 MH/s** | ~280–288 W bench (**0.89–0.92 MH/W** hybrid, **0.58–0.60 MH/W** lut23) | `auto/hybrid43` (`h=31193 M0=5593 M1=932`, 25s): **268.64 MH/s** (`A=16 R=0`) | `TEST_REF_RC=0`, `R900_TEST_REF_RC=0`, `0` new spills (`sm_75/86/89/120`) |
+| **RTX 5070 Ti** (`v4.8.0`) | `sm_120` | `light_lut23` (`M0=4116,M1=996`) **915.97 MH/s** (`936.39` R1 / `895.55` R2) · `heavy_hybrid43` **292.89 MH/s** | ~276–285 W | Same `test-combined-ref` engine | `100% BIT-EXACT`, `0 B` hot spill (`sm_75/86/89/120`) |
+| **RTX 5060 Ti 8G** (`v4.8.0`) | `sm_120` | `light_lut23` **415.68 MH/s** · `heavy_hybrid43` **134.49 MH/s** (`+8GB R1=996 unlock`) | ~138.5 W (`2696 MHz`) | Clore 180W PL | `100% BIT-EXACT`, `0 B` hot spill |
+| **RTX 5070 Ti** (`v4.7.0/4.7.1`) | `sm_120` | `hybrid43` **257.19 MH/s** / `hybrid33` **252.68 MH/s** / `hybrid42` **248.04 MH/s** / `cross43` **243.99 MH/s** / `lut23` **155.01–169.35 MH/s** | ~280–288 W bench (**0.89–0.92 MH/W** hybrid, **0.58–0.60 MH/W** lut23) | `auto/hybrid43` (`h=31193 M0=5593 M1=932`, 25s): **268.64 MH/s** (`A=16 R=0`) | `TEST_REF_RC=0`, `R900_TEST_REF_RC=0`, `0` new spills (`sm_75/86/89/120`) |
 | **RTX 2080 8 GB** (Clore `sm_75`) | `sm_75` | `hybrid33` **76.24 MH/s** / `hybrid43(all)` **73.36 MH/s** (`72.84`) / `cross43(all)` **71.79 MH/s** / `hybrid42` **69.48 MH/s** / `lut23` **57.89 MH/s** | `223.37 W` live (**0.341 MH/W** peak `hybrid33`, **0.305 MH/W** live) | `auto/hybrid42` (`h=31198 M0=5593 M1=935`, 35s): **68.23 MH/s** (`A=20 R=0`, `1472/8192 MiB`) | `TEST_REF_RC=0` |
 
 ### Dataset Download (`neb-datasets.bin`)
@@ -124,9 +131,14 @@ To eliminate single-block luck and hardware differences, both miners ran **simul
 
 ## Tiếng Việt
 
-### Điểm Khác Biệt & Cập Nhật Chính (`v4.7.1-gpg-ab`)
+### Điểm Khác Biệt & Cập Nhật Chính (`v4.8.0`)
 
-1. **Mã nguồn mở 100% (`0%` dev fee ở `neb-combined-miner` & `pqminer-v3-hop`):** Hỗ trợ đầy đủ NVIDIA RTX 20/30/40/50 (`sm_75`, `sm_86`, `sm_89`, `sm_120`) kèm bộ kiểm thử đối chiếu CPU bit-exact (`test-combined-ref`).
+1. **Tăng tốc Stage-1 & Mở khóa VRAM 8 GB (`v4.8.0`):**
+   - **RTX 5070 Ti (`sm_120`):** `light_lut23` (`M0=4116, M1=996`) đạt **`915.97 MH/s`** TB 2 lần chạy (đỉnh **`936.39 MH/s`**) so với `790.62 MH/s` bản `v4.7.1` (**`+15.85%`**); `heavy_hybrid43` (`M0=5352, M1=1346`) tăng từ `257.19` lên **`292.89 MH/s`** (**`+13.9%`**).
+   - **RTX 5060 Ti 8 GB:** `light_lut23` tăng từ `375.30` lên **`415.68 MH/s`** (**`+10.76%`**).
+   - **Mở khóa `R1 = 996` cho card 8 GB (`RTX 5060 Ti / 2080 / 4060 Ti`):** Giảm VRAM reserve xuống `256 MiB` và cấp phát `d_pair` vừa khít `M + 128` trên GPU `<= 9 GiB`, nâng tỷ lệ giữ mẫu `keep` trên block nhẹ từ `7.079% -> 7.346%` (`+3.77%`).
+   - Toàn bộ tối ưu (`IMAD` 100% ở Stage-1, gói 1 KB `wq_r`, cuộn `ChaCha8<1>`) đều đạt **`0 B` hot spill trên cả 4 kiến trúc (`sm_75/86/89/120`)** và **`100% BIT-EXACT`**.
+2. **Mã nguồn mở 100% (`0%` dev fee ở `neb-combined-miner` & `pqminer-v3-hop`):** Hỗ trợ đầy đủ NVIDIA RTX 20/30/40/50 (`sm_75`, `sm_86`, `sm_89`, `sm_120`) kèm bộ kiểm thử đối chiếu CPU bit-exact (`test-combined-ref`).
 2. **Ký phát hành GPG Ed25519 độc lập:** Mọi bản phát hành đều kèm `SHA256SUMS.txt.asc` ký bằng khóa công khai ghim sẵn trong repo ([`KEYS/pqminer-release-signing.asc`](KEYS/pqminer-release-signing.asc), fingerprint `FFF244B0A4A2B64F4773F3055A75545D7BB619B6`). Script cập nhật hỗ trợ bật kiểm tra GPG bắt buộc (`--require-gpg` / `-RequireGpg`).
 3. **Sửa triệt để lỗi chuyển coin trên Windows Smart Dual:**
    - **Fail-closed `pearl_pause()`:** Thử lại có backoff (`400ms`, `800ms`, `1200ms`, `1200ms`) khi gặp HTTP 429/503; nếu PeakMiner từ chối tạm dừng thì hủy đào NEB trên block đó để tránh 2 miner tranh giành GPU.
@@ -176,9 +188,9 @@ Hoặc dùng qua updater:
   curl -fsSL https://raw.githubusercontent.com/nhatanh6900/PQminer/main/scripts/auto_update.sh -o auto_update.sh
   chmod +x auto_update.sh && ./auto_update.sh --apply --require-gpg
   ```
-- **HiveOS Custom Miner (`neb_tess_dual_v3`, bản `4.7.1`):**
+- **HiveOS Custom Miner (`neb_tess_dual_v3`, bản `4.8.0`):**
   ```text
-  https://github.com/nhatanh6900/PQminer/releases/download/v4.7.1-gpg-ab/PQminer-Release-v4.7.1-gpg-ab-HiveOS.tar.gz
+  https://github.com/nhatanh6900/PQminer/releases/download/v4.8.0/PQminer-Release-v4.8.0-HiveOS.tar.gz
   ```
 
 ### Kết Quả A/B Thực Chiến 3 Giờ Song Song (`PQminer` vs `suprminer v1.9.83`)
@@ -200,11 +212,13 @@ Hai miner chạy **đồng thời** trên cùng rig Clore `#110679` (`2x RTX 506
 
 **Kết luận thẳng thắn:** Khi đào NEB liên tục thuần túy trên RTX 5060 Ti (chủ yếu block `lut23`), **`suprminer v1.9.83` đang nhanh hơn `PQminer v4.7.1` khoảng `+24.6%` diff-sum MH/s** (`+12.5%` trên `hr2` 3h của 2Miners, `+1.9%` MH/W). Lợi thế hiện tại của `PQminer` là **mã nguồn mở 100%** và **Smart Dual tự động nhảy PRL <-> NEB theo từng block nhẹ** (`EnterEdge=1.15`). Thu hẹp khoảng cách `lut23` Stage-1 này là mục tiêu trọng tâm cho nhánh `v4.8.0`.
 
-### Benchmark Chuẩn & Smoke Test (`v4.7.0` / `v4.7.1`)
+### Benchmark Chuẩn & Smoke Test (`v4.7.0` / `v4.7.1` / `v4.8.0`)
 
 - **Ghi chú:** Số `--bench` chạy trên kích thước nặng `(M0=5352, M1=1346)` (nơi `hybrid43`/`hybrid33` mạnh nhất); block nhẹ `(M0=4116, M1=996)` sẽ tự chọn `lut23`. *(Repo dùng Git SHA-256 nên `code_commit` dài 64 ký tự hex).*
 
-| Card GPU | Kiến trúc | Bench chuẩn (`M0=5352, M1=1346`) | Công suất & MH/W | Live Smoke Test (25–35s, `R=0`) | Parity & Spill |
+| Card GPU | Kiến trúc | Bench chuẩn (`M0=5352, M1=1346`) & `light_lut23` | Công suất & MH/W | Live Smoke Test (25–35s, `R=0`) | Parity & Spill |
 | --- | --- | --- | --- | --- | --- |
-| **RTX 5070 Ti** | `sm_120` | `hybrid43` **257.19** / `hybrid33` **252.68** / `hybrid42` **248.04** / `cross43` **243.99** / `lut23` **155.01–169.35 MH/s** | ~280–288 W (**0.89–0.92 MH/W** hybrid, **0.58–0.60 MH/W** lut23) | `auto/hybrid43` (`h=31193 M0=5593 M1=932`, 25s): **268.64 MH/s** (`A=16 R=0`) | `TEST_REF_RC=0`, `R900_TEST_REF_RC=0`, `0` spill mới (`sm_75/86/89/120`) |
+| **RTX 5070 Ti** (`v4.8.0`) | `sm_120` | `light_lut23` **915.97 MH/s** (`936.39` R1 / `895.55` R2) · `heavy_hybrid43` **292.89 MH/s** | ~276–285 W | Đã test đối chiếu `test-combined-ref` | `100% BIT-EXACT`, `0 B` hot spill (`sm_75/86/89/120`) |
+| **RTX 5060 Ti 8G** (`v4.8.0`) | `sm_120` | `light_lut23` **415.68 MH/s** · `heavy_hybrid43` **134.49 MH/s** | ~138.5 W (`2696 MHz`) | Clore 180W PL | `100% BIT-EXACT`, `0 B` hot spill |
+| **RTX 5070 Ti** (`v4.7.1`) | `sm_120` | `hybrid43` **257.19** / `hybrid33` **252.68** / `hybrid42` **248.04** / `cross43` **243.99** / `lut23` **155.01–169.35 MH/s** | ~280–288 W (**0.89–0.92 MH/W** hybrid, **0.58–0.60 MH/W** lut23) | `auto/hybrid43` (`h=31193 M0=5593 M1=932`, 25s): **268.64 MH/s** (`A=16 R=0`) | `TEST_REF_RC=0`, `R900_TEST_REF_RC=0`, `0` spill mới (`sm_75/86/89/120`) |
 | **RTX 2080 8 GB** (Clore) | `sm_75` | `hybrid33` **76.24** / `hybrid43(all)` **73.36** (`72.84`) / `cross43(all)` **71.79** / `hybrid42` **69.48** / `lut23` **57.89 MH/s** | `223.37 W` live (**0.341 MH/W** đỉnh `hybrid33`, **0.305 MH/W** live) | `auto/hybrid42` (`h=31198 M0=5593 M1=935`, 35s): **68.23 MH/s** (`A=20 R=0`, `1472/8192 MiB`) | `TEST_REF_RC=0` |
