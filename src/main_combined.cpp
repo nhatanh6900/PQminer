@@ -79,6 +79,45 @@ static std::atomic<CombinedEngine*> g_eng_for_abort{nullptr};
 static int g_pearl_api_port = 0;
 static std::string g_pearl_api_key;
 static bool g_pearl_api_logged = false;
+static std::string g_switch_csv_path;
+static std::mutex g_switch_mtx;
+static std::chrono::steady_clock::time_point g_neb_enter_tp{};
+static bool g_neb_timer_active = false;
+static double g_total_neb_sec = 0.0;
+static uint64_t g_switch_count = 0;
+static const auto g_session_start_tp = std::chrono::steady_clock::now();
+
+static void log_switch_csv(const char *direction, bool ok, double elapsed_ms,
+                           int attempts, int http_code, uint32_t height, double neb_hold_s) {
+    if (g_switch_csv_path.empty()) return;
+    std::lock_guard<std::mutex> lk(g_switch_mtx);
+    FILE *chk = fopen(g_switch_csv_path.c_str(), "rb");
+    bool need_hdr = (chk == nullptr);
+    if (chk) {
+        fseek(chk, 0, SEEK_END);
+        need_hdr = (ftell(chk) <= 0);
+        fclose(chk);
+    }
+    FILE *f = fopen(g_switch_csv_path.c_str(), "ab");
+    if (!f) return;
+    if (need_hdr) {
+        fprintf(f, "ts_utc,direction,ok,elapsed_ms,attempts,http_code,height,neb_hold_s\n");
+    }
+    std::time_t now_t = std::time(nullptr);
+    struct tm tmv{};
+#ifdef _WIN32
+    gmtime_s(&tmv, &now_t);
+#else
+    gmtime_r(&now_t, &tmv);
+#endif
+    char tbuf[64];
+    snprintf(tbuf, sizeof(tbuf), "%04d-%02d-%02dT%02d:%02d:%02dZ",
+             (tmv.tm_year + 1900) % 10000, (tmv.tm_mon + 1) % 100, tmv.tm_mday % 100,
+             tmv.tm_hour % 100, tmv.tm_min % 100, tmv.tm_sec % 100);
+    fprintf(f, "%s,%s,%d,%.1f,%d,%d,%u,%.2f\n",
+            tbuf, direction, ok ? 1 : 0, elapsed_ms, attempts, http_code, height, neb_hold_s);
+    fclose(f);
+}
 
 static PauseMode effective_pause_mode() {
     if (g_pause_mode != PauseMode::AUTO) return g_pause_mode;
@@ -113,10 +152,15 @@ static int parse_http_status(const char *buf, int len) {
     return sp ? atoi(sp + 1) : 0;
 }
 
-static bool pearl_api_post(const char *path, const std::string &body, bool retry_429) {
+static bool pearl_api_post(const char *path, const std::string &body, bool retry_429,
+                           int *out_attempts = nullptr, int *out_http = nullptr) {
+    if (out_attempts) *out_attempts = 0;
+    if (out_http) *out_http = 0;
     if (g_pearl_api_port <= 0 || g_pearl_api_key.empty()) return false;
+    static const int kBackoffMs[4] = {400, 800, 1200, 1200};
     const int max_attempts = retry_429 ? 5 : 1;
     for (int attempt = 0; attempt < max_attempts; ++attempt) {
+        if (out_attempts) *out_attempts = attempt + 1;
 #ifdef _WIN32
         SOCKET fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
         if (fd == INVALID_SOCKET) return false;
@@ -138,7 +182,7 @@ static bool pearl_api_post(const char *path, const std::string &body, bool retry
         addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         if (connect(fd, (sockaddr *)&addr, sizeof(addr)) != 0) {
             close_sock();
-            if (retry_429 && attempt + 1 < max_attempts) { sleep_ms(300); continue; }
+            if (retry_429 && attempt + 1 < max_attempts) { sleep_ms(250); continue; }
             return false;
         }
         std::string req =
@@ -155,7 +199,11 @@ static bool pearl_api_post(const char *path, const std::string &body, bool retry
             if (n <= 0) { ok = false; break; }
             sent += (size_t)n;
         }
-        if (!ok) { close_sock(); continue; }
+        if (!ok) {
+            close_sock();
+            if (retry_429 && attempt + 1 < max_attempts) { sleep_ms(250); continue; }
+            return false;
+        }
         char resp[1024];
         int total = 0;
         while (total < (int)sizeof(resp)) {
@@ -165,6 +213,7 @@ static bool pearl_api_post(const char *path, const std::string &body, bool retry
         }
         close_sock();
         int code = parse_http_status(resp, total);
+        if (out_http) *out_http = code;
         if (code >= 200 && code < 300) {
             if (!g_pearl_api_logged) {
                 g_pearl_api_logged = true;
@@ -173,10 +222,60 @@ static bool pearl_api_post(const char *path, const std::string &body, bool retry
             }
             return true;
         }
-        if (code == 429 && retry_429 && attempt + 1 < max_attempts) { sleep_ms(1200); continue; }
+        if ((code == 429 || code == 503 || code == 0) && retry_429 && attempt + 1 < max_attempts) {
+            sleep_ms(kBackoffMs[std::min(attempt, 3)]);
+            continue;
+        }
         return false;
     }
     return false;
+}
+
+static bool api_pause_pearl(uint32_t block_h) {
+    if (g_pearl_paused.load()) return true;
+    auto t0 = std::chrono::steady_clock::now();
+    int attempts = 0, http_code = 0;
+    bool ok = pearl_api_post("/control/pause", "{}", true, &attempts, &http_code);
+    double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    if (ok) {
+        g_pearl_paused.store(true);
+        g_neb_enter_tp = std::chrono::steady_clock::now();
+        g_neb_timer_active = true;
+    }
+    printf("[SWITCH] PEARL->NEB pause=%s elapsed_ms=%.1f attempts=%d http=%d h=%u\n",
+           ok ? "OK" : "FAIL", ms, attempts, http_code, block_h);
+    fflush(stdout);
+    log_switch_csv("PEARL->NEB", ok, ms, attempts, http_code, block_h, 0.0);
+    return ok;
+}
+
+static bool api_resume_pearl(uint32_t block_h) {
+    if (!g_pearl_paused.load() && !g_in_atexit.load()) return true;
+    auto t0 = std::chrono::steady_clock::now();
+    int attempts = 0, http_code = 0;
+    bool ok = pearl_api_post("/control/resume", "{}", true, &attempts, &http_code);
+    double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    double neb_hold_s = 0.0;
+    if (ok) {
+        g_pearl_paused.store(false);
+        if (g_neb_timer_active) {
+            neb_hold_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - g_neb_enter_tp).count();
+            g_neb_timer_active = false;
+            g_total_neb_sec += neb_hold_s;
+        }
+        ++g_switch_count;
+        double sess_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - g_session_start_tp).count();
+        double prl_s = std::max(0.0, sess_s - g_total_neb_sec);
+        printf("[SWITCH] NEB->PEARL resume=OK elapsed_ms=%.1f attempts=%d http=%d h=%u neb_hold_s=%.1f total_neb_s=%.1f total_prl_s=%.1f switches=%llu\n",
+               ms, attempts, http_code, block_h, neb_hold_s, g_total_neb_sec, prl_s, (unsigned long long)g_switch_count);
+    } else {
+        // Never clear g_pearl_paused on failure; watchdog & idle loop will retry resume.
+        printf("[SWITCH] NEB->PEARL resume=FAIL elapsed_ms=%.1f attempts=%d http=%d h=%u -> keeping paused flag for retry\n",
+               ms, attempts, http_code, block_h);
+    }
+    fflush(stdout);
+    log_switch_csv("NEB->PEARL", ok, ms, attempts, http_code, block_h, neb_hold_s);
+    return ok;
 }
 
 #ifdef _WIN32
@@ -194,27 +293,27 @@ static BOOL WINAPI on_win_ctrl(DWORD) {
     if (eng) comb_set_abort(eng, 1u);
     return TRUE;
 }
-static void pearl_pause() {
+static bool pearl_pause(uint32_t block_h = 0) {
     PauseMode pm = effective_pause_mode();
-    if (pm == PauseMode::NOPAUSE) return;
+    if (pm == PauseMode::NOPAUSE) return true;
     if (pm == PauseMode::API) {
-        if (!g_pearl_paused.load() && pearl_api_post("/control/pause", "{}", false)) g_pearl_paused.store(true);
-        return;
+        return api_pause_pearl(block_h);
     }
     std::lock_guard<std::mutex> lk(g_pearl_mtx);
-    if (!g_pearl_proc || !g_nt_suspend || g_pearl_paused.exchange(true)) return;
+    if (!g_pearl_proc || !g_nt_suspend || g_pearl_paused.exchange(true)) return true;
     g_nt_suspend(g_pearl_proc);
+    return true;
 }
-static void pearl_resume() {
+static bool pearl_resume(uint32_t block_h = 0) {
     PauseMode pm = effective_pause_mode();
-    if (pm == PauseMode::NOPAUSE) return;
+    if (pm == PauseMode::NOPAUSE) return true;
     if (pm == PauseMode::API) {
-        if (g_pearl_paused.load()) { pearl_api_post("/control/resume", "{}", true); g_pearl_paused.store(false); }
-        return;
+        return api_resume_pearl(block_h);
     }
     std::lock_guard<std::mutex> lk(g_pearl_mtx);
-    if (!g_pearl_proc || !g_nt_resume || !g_pearl_paused.exchange(false)) return;
+    if (!g_pearl_proc || !g_nt_resume || !g_pearl_paused.exchange(false)) return true;
     g_nt_resume(g_pearl_proc);
+    return true;
 }
 static void pearl_stop_child() {
     pearl_resume();
@@ -303,40 +402,36 @@ static std::vector<pid_t> linux_find_pearl_workers() {
     return targets;
 }
 
-static void pearl_pause() {
+static bool pearl_pause(uint32_t block_h = 0) {
     PauseMode pm = effective_pause_mode();
-    if (pm == PauseMode::NOPAUSE) return;
+    if (pm == PauseMode::NOPAUSE) return true;
     if (pm == PauseMode::API) {
-        if (!g_pearl_paused.load() && pearl_api_post("/control/pause", "{}", false)) g_pearl_paused.store(true);
-        return;
+        return api_pause_pearl(block_h);
     }
     if (pm == PauseMode::WORKER) {
         std::lock_guard<std::mutex> lk(g_worker_mtx);
-        if (g_pearl_paused.load()) return;
+        if (g_pearl_paused.load()) return true;
         auto pids = linux_find_pearl_workers();
-        if (pids.empty()) return;
+        if (pids.empty()) return true;
         for (pid_t w : pids) kill(w, SIGSTOP);
         g_paused_worker_pids = std::move(pids);
         g_pearl_paused.store(true);
-        return;
+        return true;
     }
     if (g_pearl_pid > 0 && !g_pearl_paused.exchange(true)) kill(-g_pearl_pid, SIGSTOP);
+    return true;
 }
 
-static void pearl_resume() {
+static bool pearl_resume(uint32_t block_h = 0) {
     PauseMode pm = effective_pause_mode();
-    if (pm == PauseMode::NOPAUSE) return;
+    if (pm == PauseMode::NOPAUSE) return true;
     if (pm == PauseMode::API) {
-        if (g_pearl_paused.load() || g_in_atexit.load()) {
-            pearl_api_post("/control/resume", "{}", true);
-            g_pearl_paused.store(false);
-        }
-        return;
+        return api_resume_pearl(block_h);
     }
     if (pm == PauseMode::WORKER) {
         std::lock_guard<std::mutex> lk(g_worker_mtx);
         bool was_paused = g_pearl_paused.exchange(false);
-        if (!was_paused && g_paused_worker_pids.empty() && !g_stop.load() && !g_in_atexit.load()) return;
+        if (!was_paused && g_paused_worker_pids.empty() && !g_stop.load() && !g_in_atexit.load()) return true;
         std::vector<pid_t> targets = g_paused_worker_pids;
         auto live_pids = linux_find_pearl_workers();
         for (pid_t w : live_pids) {
@@ -344,9 +439,10 @@ static void pearl_resume() {
         }
         for (pid_t w : targets) kill(w, SIGCONT);
         g_paused_worker_pids.clear();
-        return;
+        return true;
     }
     if (g_pearl_pid > 0 && (g_pearl_paused.exchange(false) || g_in_atexit.load())) kill(-g_pearl_pid, SIGCONT);
+    return true;
 }
 
 static void pearl_stop_child() {
@@ -901,7 +997,7 @@ struct SmartDualCfg {
     double neb_usd = 0.0;
     double neb_reward = 19.0;
     double neb_fee = 0.03;
-    double enter_edge = 1.05;
+    double enter_edge = 1.15;
     double exit_edge = 1.00;
 };
 
@@ -1991,7 +2087,12 @@ int main(int argc, char **argv) {
         else if (a == "--no-pause") g_pause_mode = PauseMode::NOPAUSE;
         else if (a == "--pearl-proc-name" && i + 1 < argc) g_pearl_proc_name = argv[++i];
         else if (a == "--bench" && i + 1 < argc) bench_json = argv[++i];
-        else if (a == "--smart-dual-file" && i + 1 < argc) smart_dual_file = argv[++i];
+        else if (a == "--smart-dual-file" && i + 1 < argc) {
+            smart_dual_file = argv[++i];
+            size_t slash = smart_dual_file.find_last_of("/\\");
+            std::string dir = (slash == std::string::npos) ? std::string() : smart_dual_file.substr(0, slash + 1);
+            g_switch_csv_path = dir + "smart_dual_switches.csv";
+        }
     }
 
     if (!bench_json.empty()) {
@@ -2364,7 +2465,7 @@ int main(int argc, char **argv) {
             bool want_neb = eval_want_neb(neb_usd_day, ratio);
             if (!want_neb) {
                 sd_mining_neb = false;
-                pearl_resume();
+                pearl_resume(job.height);
                 auto tlog = std::chrono::steady_clock::now();
                 if (sd_last_log_h != job.height || sd_last_log_neb ||
                     std::chrono::duration<double>(tlog - sd_last_log).count() >= 30.0) {
@@ -2377,6 +2478,7 @@ int main(int argc, char **argv) {
                     sd_last_log_neb = false;
                 }
                 while (!g_stop.load() && st.mine_active.load() && st.job_gen.load() == job.gen) {
+                    if (g_pearl_paused.load()) pearl_resume(job.height);
                     if (job.expiry > 0 && (uint64_t)std::time(nullptr) >= (uint64_t)job.expiry) {
                         std::lock_guard<std::mutex> lk(st.job_mu);
                         if (st.job_gen.load() == job.gen) st.mine_active.store(false);
@@ -2384,9 +2486,10 @@ int main(int argc, char **argv) {
                     }
                     {
                         std::unique_lock<std::mutex> lk(st.job_mu);
-                        st.job_cv.wait_for(lk, std::chrono::seconds(5));
+                        st.job_cv.wait_for(lk, std::chrono::seconds(g_pearl_paused.load() ? 1 : 5));
                     }
                     if (g_stop.load() || !st.mine_active.load() || st.job_gen.load() != job.gen) break;
+                    if (g_pearl_paused.load()) pearl_resume(job.height);
                     auto tnow = std::chrono::steady_clock::now();
                     if (std::chrono::duration<double>(tnow - sd_last_reload).count() >= 10.0) {
                         reload_smart_dual_cfg(smart_dual_file, sd_cfg);
@@ -2413,7 +2516,13 @@ int main(int argc, char **argv) {
             reload_smart_dual_cfg(smart_dual_file, sd_cfg);
         }
 
-        pearl_pause();
+        if (!pearl_pause(job.height)) {
+            sd_mining_neb = false;
+            fprintf(stderr, "[SWITCH] ABORT NEB on h=%u: PeakMiner pause failed -> keeping Pearl (zero GPU contention)\n", job.height);
+            fflush(stderr);
+            sleep_ms(500);
+            continue;
+        }
 
         auto yield_on_build_fail = [&](const char *reason, double rc) {
             fprintf(stderr, "[BUILD] ERROR: %s (rc=%.1f) on h=%u job=%s -> resuming Pearl & yielding job\n",
@@ -2425,7 +2534,7 @@ int main(int argc, char **argv) {
                     st.mine_active.store(false);
                 }
             }
-            pearl_resume();
+            pearl_resume(job.height);
             sleep_ms(50);
         };
 
@@ -2532,7 +2641,8 @@ int main(int argc, char **argv) {
                     if (!sd_cfg.enabled || sd_cfg.prl_usd_day <= 0.0 ||
                         neb_usd_day < sd_cfg.prl_usd_day * sd_cfg.exit_edge) {
                         sd_mining_neb = false;
-                        pearl_resume();
+                        comb_gpu_sync(eng);
+                        pearl_resume(job.height);
                         printf("[SMART] h=%u market update: neb=$%.2f/d vs prl=$%.2f/d*%.2f (en=%d) -> EXIT NEB, RESUME PEARL\n",
                                job.height, neb_usd_day, sd_cfg.prl_usd_day, sd_cfg.exit_edge, sd_cfg.enabled ? 1 : 0);
                         fflush(stdout);

@@ -4,10 +4,12 @@ param(
     [switch]$Restart,
     [switch]$Force,
     [switch]$ExitCodeOnUpdate,
+    [switch]$RequireGpg,
     [string]$InstallDir = "",
     [string]$Repo = "nhatanh6900/PQminer",
     [string]$Branch = "main",
-    [string]$GpuProfile = "auto"
+    [string]$GpuProfile = "auto",
+    [string]$GpgFingerprint = "FFF244B0A4A2B64F4773F3055A75545D7BB619B6"
 )
 
 $ErrorActionPreference = "Stop"
@@ -28,7 +30,10 @@ function Test-InstallMarkers([string]$Dir) {
 if (-not $InstallDir) {
     $cwd = (Get-Location).Path
     $scriptParent = if ($PSScriptRoot) { Split-Path $PSScriptRoot -Parent } else { "" }
-    if ($PSScriptRoot -and (Test-InstallMarkers $PSScriptRoot)) {
+    $scriptLeaf = if ($PSScriptRoot) { Split-Path $PSScriptRoot -Leaf } else { "" }
+    if ($scriptParent -and ($scriptLeaf -ieq "scripts") -and (Test-InstallMarkers $scriptParent)) {
+        $InstallDir = $scriptParent
+    } elseif ($PSScriptRoot -and (Test-InstallMarkers $PSScriptRoot)) {
         $InstallDir = $PSScriptRoot
     } elseif ($scriptParent -and (Test-InstallMarkers $scriptParent)) {
         $InstallDir = $scriptParent
@@ -53,6 +58,7 @@ try {
     $winAsset = $gh.assets | Where-Object { $_.name -like "*-Win64.zip" } | Select-Object -First 1
     if (-not $winAsset) { throw "No Win64.zip asset found in latest GitHub Release" }
     $sumsAsset = $gh.assets | Where-Object { $_.name -eq "SHA256SUMS.txt" } | Select-Object -First 1
+    $sigAsset  = $gh.assets | Where-Object { $_.name -eq "SHA256SUMS.txt.asc" } | Select-Object -First 1
     $apiSha = ""
     if ($sumsAsset) {
         $sumsTxt = Invoke-RestMethod -Uri $sumsAsset.browser_download_url -Headers @{"User-Agent" = "pqminer-win-updater"} -TimeoutSec 20
@@ -65,16 +71,23 @@ try {
             }
         }
     }
+    $assetsObj = [pscustomobject]@{
+        win64 = [pscustomobject]@{
+            name   = $winAsset.name
+            url    = $winAsset.browser_download_url
+            sha256 = $apiSha
+        }
+    }
+    if ($sumsAsset) {
+        $assetsObj | Add-Member -NotePropertyName sha256sums -NotePropertyValue ([pscustomobject]@{ name = "SHA256SUMS.txt"; url = $sumsAsset.browser_download_url })
+    }
+    if ($sigAsset) {
+        $assetsObj | Add-Member -NotePropertyName sha256sums_sig -NotePropertyValue ([pscustomobject]@{ name = "SHA256SUMS.txt.asc"; url = $sigAsset.browser_download_url })
+    }
     $manifest = [pscustomobject]@{
         tag         = $gh.tag_name
         code_commit = $gh.target_commitish
-        assets      = [pscustomobject]@{
-            win64 = [pscustomobject]@{
-                name   = $winAsset.name
-                url    = $winAsset.browser_download_url
-                sha256 = $apiSha
-            }
-        }
+        assets      = $assetsObj
     }
 }
 
@@ -142,6 +155,57 @@ function Stop-LockedMinersInDir([string]$Dir) {
 }
 
 try {
+    $gpgCmd = Get-Command gpg -ErrorAction SilentlyContinue
+    if ($gpgCmd -or $RequireGpg) {
+        if (-not $gpgCmd) {
+            throw "Refusing update: -RequireGpg specified but 'gpg' is not available on PATH."
+        }
+        $sumsUrl = if ($manifest.assets.sha256sums -and $manifest.assets.sha256sums.url) { [string]$manifest.assets.sha256sums.url } else { "https://github.com/$Repo/releases/download/$latestTag/SHA256SUMS.txt" }
+        $sigUrl  = if ($manifest.assets.sha256sums_sig -and $manifest.assets.sha256sums_sig.url) { [string]$manifest.assets.sha256sums_sig.url } else { "https://github.com/$Repo/releases/download/$latestTag/SHA256SUMS.txt.asc" }
+        $outerSums = Join-Path $tmpDir "outer_SHA256SUMS.txt"
+        $outerSig  = Join-Path $tmpDir "outer_SHA256SUMS.txt.asc"
+        $pubAsc    = Join-Path $tmpDir "pqminer-release-signing.asc"
+        $gpgHome   = Join-Path $tmpDir "gnupghome"
+        New-Item -ItemType Directory -Path $gpgHome | Out-Null
+        Invoke-WebRequest -Uri $sumsUrl -OutFile $outerSums -UseBasicParsing -TimeoutSec 30
+        Invoke-WebRequest -Uri $sigUrl  -OutFile $outerSig  -UseBasicParsing -TimeoutSec 30
+        $localPub1 = if ($PSScriptRoot) { Join-Path (Split-Path $PSScriptRoot -Parent) "KEYS\pqminer-release-signing.asc" } else { "" }
+        $localPub2 = Join-Path $InstallDir "KEYS\pqminer-release-signing.asc"
+        if ($localPub1 -and (Test-Path $localPub1)) {
+            Copy-Item $localPub1 $pubAsc -Force
+        } elseif (Test-Path $localPub2) {
+            Copy-Item $localPub2 $pubAsc -Force
+        } else {
+            Invoke-WebRequest -Uri "https://raw.githubusercontent.com/$Repo/$Branch/KEYS/pqminer-release-signing.asc" -OutFile $pubAsc -UseBasicParsing -TimeoutSec 30
+        }
+        $null = & $gpgCmd.Source --homedir $gpgHome --batch --import $pubAsc 2>&1
+        $fprOut = & $gpgCmd.Source --homedir $gpgHome --with-colons --fingerprint 2>$null
+        $impFpr = ""
+        foreach ($fln in $fprOut) {
+            if ($fln -match '^fpr:+([0-9A-Fa-f]{40}):') { $impFpr = $Matches[1].ToUpperInvariant(); break }
+        }
+        $expFpr = $GpgFingerprint.ToUpperInvariant()
+        if ($impFpr -ne $expFpr) {
+            throw "GPG key fingerprint mismatch: expected=$expFpr got=$impFpr"
+        }
+        $null = & $gpgCmd.Source --homedir $gpgHome --batch --verify $outerSig $outerSums 2>&1
+        if ($LASTEXITCODE -ne 0) {
+            throw "GPG signature verification failed for SHA256SUMS.txt.asc"
+        }
+        $signedSha = ""
+        foreach ($sln in (Get-Content $outerSums)) {
+            if ($sln -match '^\s*([0-9a-fA-F]{64})\s+\*?(.+?)\s*$') {
+                if ($Matches[2] -eq $winInfo.name) { $signedSha = $Matches[1].ToLowerInvariant(); break }
+            }
+        }
+        if (-not $signedSha -or $signedSha -ne $assetSha) {
+            throw "Win64 SHA256 ($assetSha) does not match GPG-signed SHA256SUMS.txt ($signedSha)"
+        }
+        Write-Host "[AUTO-UPDATE] Verified GPG signature (fpr=$impFpr) + signed SHA256 for $($winInfo.name)"
+    } else {
+        Write-Warning "[AUTO-UPDATE] gpg.exe not found on PATH; proceeding with SHA-256 verification only (pass -RequireGpg to enforce GPG)."
+    }
+
     $zipPath = Join-Path $tmpDir "release-win64.zip"
     Invoke-WebRequest -Uri $assetUrl -OutFile $zipPath -UseBasicParsing -TimeoutSec 120
     $gotSha = (Get-FileHash -Algorithm SHA256 $zipPath).Hash.ToLowerInvariant()

@@ -15,7 +15,7 @@ param(
     [double]$PearlDevFee = 0.02,
     [double]$NebReward = 19.0,
     [double]$NebFee = 0.03,
-    [double]$EnterEdge = 1.05,
+    [double]$EnterEdge = 1.15,
     [double]$ExitEdge = 1.00,
     [int]$MarketPollSeconds = 60,
     [switch]$InstallWatchdog,
@@ -494,6 +494,7 @@ if ($RunOnce) {
 $peakProc = $null
 $nebProc = $null
 $lastMarketPoll = Get-Date
+$idleZeroStreak = 0
 
 try {
     Ensure-PeakMiner ([ref]$peakProc)
@@ -504,6 +505,32 @@ try {
         Start-Sleep -Seconds 5
         Ensure-PeakMiner ([ref]$peakProc)
         Ensure-NebMiner ([ref]$nebProc)
+        if ($null -ne $peakProc -and -not $peakProc.HasExited) {
+            try {
+                $uRaw = & nvidia-smi -i $GpuId --query-gpu=utilization.gpu --format=csv,noheader,nounits 2>$null
+                $uVal = [int][double](($uRaw | Select-Object -First 1).Trim())
+                if ($uVal -lt 5) {
+                    $idleZeroStreak++
+                    if ($idleZeroStreak -ge 6) {
+                        $hdrs = @{}
+                        if (-not [string]::IsNullOrWhiteSpace($ApiKey)) { $hdrs["X-API-Key"] = $ApiKey }
+                        $rcCode = 0
+                        try {
+                            $r = Invoke-WebRequest -Method Post -Uri "http://127.0.0.1:$ApiPort/control/resume" -Headers $hdrs -Body "{}" -ContentType "application/json" -TimeoutSec 3 -UseBasicParsing
+                            $rcCode = [int]$r.StatusCode
+                        } catch {
+                            if ($_.Exception.Response) { $rcCode = [int]$_.Exception.Response.StatusCode }
+                        }
+                        Write-WLog "[WATCHDOG] GPU $GpuId idle >=30s (util=$uVal%) -> recovery /control/resume http=$rcCode"
+                        $idleZeroStreak = 0
+                    }
+                } else {
+                    $idleZeroStreak = 0
+                }
+            } catch {
+                $idleZeroStreak = 0
+            }
+        }
         if (((Get-Date) - $lastMarketPoll).TotalSeconds -ge $MarketPollSeconds) {
             Update-MarketJson
             $lastMarketPoll = Get-Date

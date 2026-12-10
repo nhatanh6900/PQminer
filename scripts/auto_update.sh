@@ -5,7 +5,7 @@ set -euo pipefail
 # Designed for both human operators and autonomous rig agents.
 # Usage:
 #   ./auto_update.sh --check
-#   ./auto_update.sh --apply [--gpu-profile auto]
+#   ./auto_update.sh --apply [--gpu-profile auto] [--require-gpg]
 #   ./auto_update.sh --apply --restart   # requires PQMINER_PEARL_WALLET & PQMINER_NEB_WALLET or profit_guard_config.json
 
 REPO="nhatanh6900/PQminer"
@@ -16,8 +16,10 @@ RESTART=0
 FORCE=0
 FALLBACK_BUILD=0
 EXIT_ON_UPDATE=0
+REQUIRE_GPG=0
 GPU_PROFILE="auto"
 INSTALL_DIR=""
+GPG_FINGERPRINT="FFF244B0A4A2B64F4773F3055A75545D7BB619B6"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -28,6 +30,7 @@ while [ $# -gt 0 ]; do
     --force) FORCE=1; shift ;;
     --fallback-build) FALLBACK_BUILD=1; shift ;;
     --exit-code-on-update) EXIT_ON_UPDATE=1; shift ;;
+    --require-gpg) REQUIRE_GPG=1; shift ;;
     --repo) REPO="${2:?}"; shift 2 ;;
     --branch) BRANCH="${2:?}"; shift 2 ;;
     --install-dir) INSTALL_DIR="${2:?}"; shift 2 ;;
@@ -110,10 +113,19 @@ if os.path.exists(sys.argv[3]):
         if m:
             sha_map[m.group(2)] = m.group(1).lower()
 a_key = "hiveos" if hiveos else "linux_x64"
+sums_a = assets.get("SHA256SUMS.txt")
+sig_a = assets.get("SHA256SUMS.txt.asc")
+out_assets = {
+    a_key: {"name": tar_a["name"], "url": tar_a["browser_download_url"], "sha256": sha_map.get(tar_a["name"], "")},
+}
+if sums_a:
+    out_assets["sha256sums"] = {"name": "SHA256SUMS.txt", "url": sums_a["browser_download_url"]}
+if sig_a:
+    out_assets["sha256sums_sig"] = {"name": "SHA256SUMS.txt.asc", "url": sig_a["browser_download_url"]}
 out = {
     "tag": gh["tag_name"],
     "code_commit": gh.get("target_commitish", ""),
-    "assets": {a_key: {"name": tar_a["name"], "url": tar_a["browser_download_url"], "sha256": sha_map.get(tar_a["name"], "")}},
+    "assets": out_assets,
 }
 json.dump(out, open(sys.argv[2], "w"), indent=2)
 PY
@@ -136,18 +148,26 @@ if os.path.exists(s_path):
 a_key = "hiveos" if hiveos else "linux_x64"
 l64 = m.get("assets", {}).get(a_key, {})
 src = m.get("assets", {}).get("source", {})
+sums_info = m.get("assets", {}).get("sha256sums", {})
+sig_info = m.get("assets", {}).get("sha256sums_sig", {})
 tag = m.get("tag", "")
 commit = m.get("code_commit", "")
+name = l64.get("name", "")
 url = l64.get("url", "")
 sha = l64.get("sha256", "").lower()
 src_url = src.get("url", "")
+sums_url = sums_info.get("url", "")
+sig_url = sig_info.get("url", "")
 needs = (tag != cur_tag) or (sha != cur_sha)
 for k, v in {
     "LATEST_TAG": tag,
     "LATEST_COMMIT": commit,
+    "ASSET_NAME": name,
     "ASSET_URL": url,
     "ASSET_SHA256": sha,
     "SOURCE_URL": src_url,
+    "SUMS_URL": sums_url,
+    "SUMS_SIG_URL": sig_url,
     "CUR_TAG": cur_tag,
     "CUR_SHA256": cur_sha,
     "NEEDS_UPDATE": "1" if needs else "0",
@@ -174,6 +194,85 @@ if [ "$NEEDS_UPDATE" = "0" ] && [ "$FORCE" -eq 0 ]; then
   echo "[AUTO-UPDATE] Already up to date (${LATEST_TAG}). Pass --force to reinstall."
   exit 0
 fi
+
+verify_gpg_sums() {
+  local has_gpg=0
+  if command -v gpg >/dev/null 2>&1; then
+    has_gpg=1
+  fi
+  if [ "$has_gpg" -eq 0 ]; then
+    if [ "$REQUIRE_GPG" -eq 1 ]; then
+      echo "[AUTO-UPDATE] ERROR --require-gpg set but 'gpg' binary not found." >&2
+      exit 3
+    fi
+    echo "[AUTO-UPDATE] WARN 'gpg' not installed; skipping PGP signature check (SHA-256 only)." >&2
+    return 0
+  fi
+
+  local sums_u="$SUMS_URL"
+  local sig_u="$SUMS_SIG_URL"
+  [ -z "$sums_u" ] && [ -n "$LATEST_TAG" ] && sums_u="https://github.com/${REPO}/releases/download/${LATEST_TAG}/SHA256SUMS.txt"
+  [ -z "$sig_u" ] && [ -n "$LATEST_TAG" ] && sig_u="https://github.com/${REPO}/releases/download/${LATEST_TAG}/SHA256SUMS.txt.asc"
+
+  local outer_sums="${TMP_DIR}/outer_SHA256SUMS.txt"
+  local outer_sig="${TMP_DIR}/outer_SHA256SUMS.txt.asc"
+  local pub_asc="${TMP_DIR}/pqminer-release-signing.asc"
+  if ! curl -fsSL --retry 2 --connect-timeout 15 -o "$outer_sums" "$sums_u"; then
+    echo "[AUTO-UPDATE] ERROR failed to download release SHA256SUMS.txt from ${sums_u}" >&2
+    exit 3
+  fi
+  if ! curl -fsSL --retry 2 --connect-timeout 15 -o "$outer_sig" "$sig_u"; then
+    echo "[AUTO-UPDATE] ERROR failed to download PGP signature SHA256SUMS.txt.asc from ${sig_u}" >&2
+    exit 3
+  fi
+
+  local script_dir
+  script_dir="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || true)"
+  if [ -n "$script_dir" ] && [ -f "${script_dir}/../KEYS/pqminer-release-signing.asc" ]; then
+    cp -f "${script_dir}/../KEYS/pqminer-release-signing.asc" "$pub_asc"
+  elif [ -f "${INSTALL_DIR}/KEYS/pqminer-release-signing.asc" ]; then
+    cp -f "${INSTALL_DIR}/KEYS/pqminer-release-signing.asc" "$pub_asc"
+  else
+    curl -fsSL --retry 2 --connect-timeout 15 "https://raw.githubusercontent.com/${REPO}/${BRANCH}/KEYS/pqminer-release-signing.asc" -o "$pub_asc"
+  fi
+
+  local gpg_home="${TMP_DIR}/gnupghome"
+  mkdir -p "$gpg_home"
+  chmod 700 "$gpg_home"
+  GNUPGHOME="$gpg_home" gpg --batch --import "$pub_asc" >/dev/null 2>&1
+  local imp_fpr
+  imp_fpr="$(GNUPGHOME="$gpg_home" gpg --with-colons --fingerprint | awk -F: '/^fpr:/ {print $10; exit}')"
+  if [ "$imp_fpr" != "$GPG_FINGERPRINT" ]; then
+    echo "[AUTO-UPDATE] ERROR GPG key fingerprint mismatch: expected=${GPG_FINGERPRINT} got=${imp_fpr}" >&2
+    exit 3
+  fi
+  if ! GNUPGHOME="$gpg_home" gpg --batch --verify "$outer_sig" "$outer_sums" >/dev/null 2>&1; then
+    echo "[AUTO-UPDATE] ERROR GPG signature verification failed for SHA256SUMS.txt.asc" >&2
+    exit 3
+  fi
+
+  local asset_fname="${ASSET_NAME}"
+  [ -z "$asset_fname" ] && asset_fname="$(basename "${ASSET_URL%%\?*}")"
+  local signed_sha
+  signed_sha="$(python3 - "$outer_sums" "$asset_fname" <<'PY'
+import re, sys
+sums_p, target = sys.argv[1], sys.argv[2]
+for ln in open(sums_p, encoding="utf-8", errors="ignore"):
+    m = re.match(r"^\s*([0-9a-fA-F]{64})\s+\*?(.+?)\s*$", ln)
+    if m and m.group(2) == target:
+        print(m.group(1).lower())
+        sys.exit(0)
+sys.exit(1)
+PY
+)" || true
+  if [ -z "$signed_sha" ] || [ "$signed_sha" != "$ASSET_SHA256" ]; then
+    echo "[AUTO-UPDATE] ERROR asset SHA256 (${ASSET_SHA256}) does not match GPG-signed SHA256SUMS.txt (${signed_sha:-missing}) for ${asset_fname}" >&2
+    exit 3
+  fi
+  echo "[AUTO-UPDATE] Verified GPG signature (fpr=${imp_fpr}) + signed SHA256 for ${asset_fname}"
+}
+
+verify_gpg_sums
 
 PKG_TGZ="${TMP_DIR}/release-linux-x64.tar.gz"
 DOWNLOAD_OK=0

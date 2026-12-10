@@ -15,7 +15,8 @@ param(
     [string]$WinNebBin = "",
     [string]$WinTessBin = "",
     [string[]]$StagePaths = @(),
-    [string]$BenchSummaryJson = "{}"
+    [string]$BenchSummaryJson = "{}",
+    [string]$GpgFingerprint = "FFF244B0A4A2B64F4773F3055A75545D7BB619B6"
 )
 
 $ErrorActionPreference = "Stop"
@@ -54,6 +55,11 @@ function Invoke-WslBash([string]$ScriptText) {
     $b64 = [Convert]::ToBase64String($utf8NoBom.GetBytes(($ScriptText -replace "`r`n", "`n")))
     wsl -d Ubuntu-22.04 -u root -- bash -c "echo $b64 | base64 -d | bash"
     if ($LASTEXITCODE -ne 0) { throw "WSL bash step failed with exit code $LASTEXITCODE" }
+}
+
+function Convert-WinPathToWsl([string]$WinPath) {
+    $full = [System.IO.Path]::GetFullPath($WinPath)
+    return "/mnt/" + $full.Substring(0, 1).ToLower() + ($full.Substring(2) -replace '\\', '/')
 }
 
 Push-Location $RepoRoot
@@ -238,6 +244,49 @@ rm -rf "$PKG" "$HIVE_PKG"
     }
     [System.IO.File]::WriteAllText($sumsPath, (($outerLines -join "`n") + "`n"), $utf8NoBom)
 
+    # Detach-sign outer SHA256SUMS.txt using external GPG signing key & verify immediately
+    $sumsSigPath = Join-Path $stageWin "SHA256SUMS.txt.asc"
+    $pubKeyWin = Join-Path $RepoRoot "KEYS\pqminer-release-signing.asc"
+    if (-not (Test-Path $pubKeyWin)) {
+        throw "Missing public GPG key at $pubKeyWin"
+    }
+    $signArgs = (@{
+        sums_wsl = (Convert-WinPathToWsl $sumsPath)
+        sig_wsl  = (Convert-WinPathToWsl $sumsSigPath)
+        pub_wsl  = (Convert-WinPathToWsl $pubKeyWin)
+        fpr      = $GpgFingerprint.ToUpperInvariant()
+    } | ConvertTo-Json -Compress)
+    $signScript = @'
+set -euo pipefail
+eval "$(python3 -c '
+import json, shlex, sys
+d = json.loads(sys.stdin.read())
+for k, v in d.items(): print(f"SIGN_{k.upper()}={shlex.quote(str(v))}")
+' <<'JSON_EOF'
+__SIGN_JSON__
+JSON_EOF
+)"
+export GNUPGHOME="${GNUPGHOME:-/root/.gnupg}"
+rm -f "$SIGN_SIG_WSL"
+gpg --batch --yes --armor --local-user "$SIGN_FPR" --output "$SIGN_SIG_WSL" --detach-sign "$SIGN_SUMS_WSL"
+
+TMP_VFY="$(mktemp -d)"
+trap 'rm -rf "$TMP_VFY"' EXIT
+chmod 700 "$TMP_VFY"
+GNUPGHOME="$TMP_VFY" gpg --batch --import "$SIGN_PUB_WSL" >/dev/null 2>&1
+IMP_FPR=$(GNUPGHOME="$TMP_VFY" gpg --with-colons --fingerprint | awk -F: '/^fpr:/ {print $10; exit}')
+if [ "$IMP_FPR" != "$SIGN_FPR" ]; then
+  echo "GPG fingerprint mismatch: expected=$SIGN_FPR got=$IMP_FPR" >&2
+  exit 1
+fi
+GNUPGHOME="$TMP_VFY" gpg --batch --verify "$SIGN_SIG_WSL" "$SIGN_SUMS_WSL"
+echo "GPG_SIG_VERIFIED=$IMP_FPR"
+'@.Replace("__SIGN_JSON__", $signArgs)
+    Invoke-WslBash $signScript
+    if (-not (Test-Path $sumsSigPath)) {
+        throw "Failed to create $sumsSigPath"
+    }
+
     $linuxSha  = (Get-FileHash -Algorithm SHA256 $linuxArchivePath).Hash.ToLowerInvariant()
     $linuxSize = (Get-Item $linuxArchivePath).Length
     $hiveSha   = (Get-FileHash -Algorithm SHA256 $hiveArchivePath).Hash.ToLowerInvariant()
@@ -271,6 +320,10 @@ rm -rf "$PKG" "$HIVE_PKG"
             name = "SHA256SUMS.txt"
             url  = "https://github.com/$RepoSlug/releases/download/$Tag/SHA256SUMS.txt"
         }
+        sha256sums_sig = [ordered]@{
+            name = "SHA256SUMS.txt.asc"
+            url  = "https://github.com/$RepoSlug/releases/download/$Tag/SHA256SUMS.txt.asc"
+        }
     }
 
     if ($hasWin) {
@@ -293,6 +346,7 @@ rm -rf "$PKG" "$HIVE_PKG"
         fork_height          = 30420
         default_elec_usd_kwh = 0.0
         gpu_profiles_count   = 37
+        gpg_fingerprint      = $GpgFingerprint.ToUpperInvariant()
         benchmarks           = $benchObj
         auto_update_cmd      = "curl -fsSL https://raw.githubusercontent.com/$RepoSlug/$Branch/scripts/auto_update.sh | bash -s -- --apply"
         auto_update_cmd_linux = "curl -fsSL https://raw.githubusercontent.com/$RepoSlug/$Branch/scripts/auto_update.sh | bash -s -- --apply"
@@ -341,6 +395,7 @@ rm -rf "$PKG" "$HIVE_PKG"
         @{ path = $hiveArchivePath;  name = $assetHiveName;  ctype = "application/gzip" },
         @{ path = $srcArchivePath;   name = $assetSrcName;   ctype = "application/gzip" },
         @{ path = $sumsPath;         name = "SHA256SUMS.txt"; ctype = "text/plain" },
+        @{ path = $sumsSigPath;      name = "SHA256SUMS.txt.asc"; ctype = "text/plain" },
         @{ path = $manifestPath;     name = "release_manifest.json"; ctype = "application/json" }
     )
     if ($hasWin) {
