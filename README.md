@@ -1,6 +1,6 @@
-# PQminer — Open-Source NEB v1.1.0 CUDA Miner & Pearl Smart Dual (`v4.8.0`)
+# PQminer — Open-Source NEB v1.1.0 CUDA Miner & Pearl Smart Dual (`v4.8.1`)
 
-> **Latest Release / Phiên bản mới nhất:** `v4.8.0` (100% Stage-1 `IMAD` FMA-Pipe Balance, Packed `wq_r`, Rolled `ChaCha8<1>`, & 8 GB `R1` Unlock)
+> **Latest Release / Phiên bản mới nhất:** `v4.8.1` (100% Stage-1 `IMAD` FMA-Pipe Balance, Packed `wq_r`, Rolled `ChaCha8<1>`, & 8 GB `R1` Unlock)
 > **License / Giấy phép:** MIT (100% open source C++17 / CUDA / Python / PowerShell, **0% dev fee** in `neb-combined-miner` & `pqminer-v3-hop`, no telemetry)
 > **Supported GPUs / GPU hỗ trợ:** NVIDIA Consumer GPUs (`sm_75` RTX 20, `sm_86` RTX 30, `sm_89` RTX 40, `sm_120` RTX 50)
 > **Releases:** [GitHub Releases](https://github.com/nhatanh6900/PQminer/releases) | **Manifest:** [`release/latest.json`](release/latest.json) *(64-hex `code_commit` — this repository uses native Git SHA-256 `objectformat=sha256`)*
@@ -74,7 +74,7 @@ Auto-updater strict GPG verification:
   ```
 - **HiveOS Custom Miner (`neb_tess_dual_v3`, version `4.8.0`):**
   ```text
-  https://github.com/nhatanh6900/PQminer/releases/download/v4.8.0/PQminer-Release-v4.8.0-HiveOS.tar.gz
+  https://github.com/nhatanh6900/PQminer/releases/download/v4.8.1/PQminer-Release-v4.8.1-HiveOS.tar.gz
   ```
   Pool URL: `fast-hk1.innovlab.cc:4370,hk.innovlab.cc:4370,neb.innovlab.cc:4370`. Place `neb-datasets.bin` at `/hive/miners/custom/neb_tess_dual_v3/Cache/neb-datasets.bin`.
 
@@ -190,7 +190,7 @@ Hoặc dùng qua updater:
   ```
 - **HiveOS Custom Miner (`neb_tess_dual_v3`, bản `4.8.0`):**
   ```text
-  https://github.com/nhatanh6900/PQminer/releases/download/v4.8.0/PQminer-Release-v4.8.0-HiveOS.tar.gz
+  https://github.com/nhatanh6900/PQminer/releases/download/v4.8.1/PQminer-Release-v4.8.1-HiveOS.tar.gz
   ```
 
 ### Kết Quả A/B Thực Chiến 3 Giờ Song Song (`PQminer` vs `suprminer v1.9.83`)
