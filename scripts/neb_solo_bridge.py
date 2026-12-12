@@ -290,6 +290,11 @@ def encode_job_for_test(j: NodeJob) -> bytes:
     return pack_frame(MSG_JOB, bytes(out))
 
 
+def target_to_diff(target: bytes) -> float:
+    t_int = int.from_bytes(target, "little")
+    return float((1 << 256) / t_int) if t_int > 0 else 1.0
+
+
 class SoloBridge:
     def __init__(self, work_host: str, work_port: int, listen_host: str, listen_port: int,
                  market_json: str, dataset_hash_hex: str) -> None:
@@ -328,12 +333,37 @@ class SoloBridge:
             out.append(json.dumps({"id": None, "method": "mining.set_model", "params": [wh_hex, slot, b64]}))
         return out
 
-    def build_job_msgs(self, j: NodeJob) -> List[str]:
-        tgt_msg = json.dumps({"id": None, "method": "mining.set_target", "params": [j.target.hex()]})
+    def build_job_msgs(self, j: NodeJob, proto: str = "neb-pool/1") -> List[str]:
         wh0 = self.models.get(0, ("", ""))[0]
         wh1 = self.models.get(1, ("", ""))[0]
         if not wh0 or not wh1:
             return []
+        tgt_msg = json.dumps({"id": None, "method": "mining.set_target", "params": [j.target.hex()]})
+        if proto == "stratum_v1":
+            diff = target_to_diff(j.target)
+            diff_msg = json.dumps({"id": None, "method": "mining.set_difficulty", "params": [diff]})
+            notify = {
+                "id": None,
+                "method": "mining.notify",
+                "params": [
+                    str(j.job_id),
+                    j.parent.hex(),
+                    j.cb_prefix.hex(),
+                    j.cb_suffix.hex(),
+                    [b.hex() for b in j.branch],
+                    f"{j.version:08x}",
+                    f"{j.bits:08x}",
+                    f"{j.time_start:08x}",
+                    bool(j.clean),
+                    int(j.height),
+                    [wh0, wh1],
+                    [0, 1],
+                    f"{j.tx_count:08x}",
+                    j.shares_root.hex(),
+                    f"{j.expiry:08x}",
+                ],
+            }
+            return [diff_msg, tgt_msg, json.dumps(notify)]
         notify = {
             "id": None,
             "method": "mining.notify",
@@ -365,6 +395,24 @@ class SoloBridge:
         for c in targets:
             if c.subscribed:
                 c.send_lines(lines)
+
+    def broadcast_job(self, j: NodeJob) -> bool:
+        with self.lock:
+            model_msgs = self.build_model_msgs()
+            targets = list(self.clients)
+            by_proto: Dict[str, List[str]] = {}
+            for p_name in ("neb-pool/1", "stratum_v1"):
+                jm = self.build_job_msgs(j, p_name)
+                if jm:
+                    by_proto[p_name] = model_msgs + jm
+        if not by_proto:
+            return False
+        for c in targets:
+            if c.subscribed:
+                lines = by_proto.get(c.proto) or by_proto.get("neb-pool/1")
+                if lines:
+                    c.send_lines(lines)
+        return True
 
     def node_loop(self) -> None:
         buf = bytearray()
@@ -418,9 +466,7 @@ class SoloBridge:
                                     self.last_sync_log_t = now_t
                                     print(f"[BRIDGE] Node syncing: local h={j.height} < mainnet tip={ext_tip} (holding back jobs)", flush=True)
                             else:
-                                msgs = self.build_model_msgs() + self.build_job_msgs(j)
-                                if msgs:
-                                    self.broadcast(msgs)
+                                if self.broadcast_job(j):
                                     print(f"[BRIDGE] Forwarded SOLO job h={j.height} id={j.job_id} tstart={j.time_start}", flush=True)
                         elif mtype == MSG_RESULT:
                             acc, code = decode_result(payload)
@@ -477,6 +523,7 @@ class ClientConn:
         self.ex1_bytes = ex1_bytes
         self.send_mu = threading.Lock()
         self.subscribed = False
+        self.proto = "neb-pool/1"
 
     def send_lines(self, lines: List[str]) -> None:
         data = ("\n".join(lines) + "\n").encode("utf-8")
@@ -513,20 +560,40 @@ class ClientConn:
                     method = req.get("method", "")
                     params = req.get("params") or []
                     if method == "mining.subscribe":
-                        with self.bridge.lock:
-                            ex2_sz = 12
-                            if self.bridge.latest_job is not None:
-                                ex2_sz = max(4, min(28, self.bridge.latest_job.extranonce_size - len(self.ex1_bytes)))
-                        self.subscribed = True
-                        self.send_lines([json.dumps({
-                            "id": rid,
-                            "result": {
-                                "extranonce1": self.ex1_bytes.hex(),
-                                "extranonce2_size": ex2_sz,
-                                "dataset_hash": self.bridge.dataset_hash_hex,
-                            },
-                            "error": None,
-                        })])
+                        is_np1 = any(isinstance(x, str) and x.lower() == "neb-pool/1" for x in params)
+                        if is_np1:
+                            self.proto = "neb-pool/1"
+                            with self.bridge.lock:
+                                ex2_sz = 12
+                                if self.bridge.latest_job is not None:
+                                    ex2_sz = max(4, min(28, self.bridge.latest_job.extranonce_size - len(self.ex1_bytes)))
+                            self.subscribed = True
+                            sess = self.ex1_bytes.hex()
+                            self.send_lines([json.dumps({
+                                "id": rid,
+                                "result": {
+                                    "session": sess,
+                                    "extranonce1": sess,
+                                    "extranonce2_size": ex2_sz,
+                                    "chain_id": "da2f5af7bb4c5e2bcc8d558b2f4f01d4c88557a943e6cff9cd035638fe9439ae",
+                                    "dataset_hash": self.bridge.dataset_hash_hex,
+                                },
+                                "error": None,
+                            })])
+                        else:
+                            self.proto = "stratum_v1"
+                            if len(self.ex1_bytes) < 8:
+                                self.ex1_bytes = self.ex1_bytes + b"\x00" * (8 - len(self.ex1_bytes))
+                            with self.bridge.lock:
+                                job_ex_sz = self.bridge.latest_job.extranonce_size if self.bridge.latest_job is not None else 16
+                                ex2_sz = max(4, min(28, job_ex_sz - len(self.ex1_bytes)))
+                            self.subscribed = True
+                            sess = self.ex1_bytes.hex()
+                            self.send_lines([json.dumps({
+                                "id": rid,
+                                "result": [[["mining.set_difficulty", sess], ["mining.notify", sess]], sess, ex2_sz],
+                                "error": None,
+                            })])
                     elif method == "mining.authorize":
                         self.send_lines([json.dumps({"id": rid, "result": True, "error": None})])
                         ext_tip = self.bridge.read_market_tip_height()
@@ -534,7 +601,9 @@ class ClientConn:
                             j = self.bridge.latest_job
                             msgs = []
                             if j is not None and not (ext_tip > 0 and j.height + 1 < ext_tip):
-                                msgs = self.bridge.build_model_msgs() + self.bridge.build_job_msgs(j)
+                                jm = self.bridge.build_job_msgs(j, self.proto)
+                                if jm:
+                                    msgs = self.bridge.build_model_msgs() + jm
                         if msgs:
                             self.send_lines(msgs)
                     elif method == "mining.submit" and len(params) >= 5:
@@ -604,6 +673,17 @@ def run_selftest() -> int:
     rb = bytearray(pack_frame(MSG_RESULT, b"\x01\x00"))
     mt3, pl3 = parse_frame(rb)  # type: ignore[misc]
     assert mt3 == MSG_RESULT and decode_result(pl3) == (True, 0)
+
+    innov_tgt = bytes.fromhex("00000000000000000000000000000000000000000000e830c2883be655000000")
+    assert abs(target_to_diff(innov_tgt) - 50000000.0) < 1e-3
+    br = SoloBridge("127.0.0.1", 18333, "127.0.0.1", 19596, "", "")
+    br.models[0] = ("aa" * 32, "AQ==")
+    br.models[1] = ("bb" * 32, "Ag==")
+    sv1_msgs = br.build_job_msgs(j, "stratum_v1")
+    assert len(sv1_msgs) == 3
+    m_notify = json.loads(sv1_msgs[2])
+    assert m_notify["method"] == "mining.notify" and len(m_notify["params"]) == 15
+    assert m_notify["params"][10] == ["aa" * 32, "bb" * 32] and m_notify["params"][11] == [0, 1]
 
     print(f"[PASS] neb_solo_bridge selftest OK (lock={lock.hex()})")
     return 0

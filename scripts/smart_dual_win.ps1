@@ -725,16 +725,23 @@ function Ensure-NebMiner {
     }
     $extPath = Resolve-RelPath $ExtNebMiner
     $hasExt = (-not [string]::IsNullOrWhiteSpace($extPath)) -and (Test-Path $extPath)
+    $hasExtSolo = $false
     if ($hasExt) {
         $extPoolUrl = ($NebPool -replace '^tls://', 'stratum+ssl://' -replace '^ssl://', 'stratum+ssl://' -replace '^tcp://', 'stratum+tcp://')
         $extCmd = Join-WinArgs @($extPath, "-a", "neb", "-o", $extPoolUrl, "-u", $NebWallet, "-p", "x", "-d", "$GpuId", "--neb-dataset", $DatasetPath, "-b", "$ExtNebApiPort", "--api", "--api-port", "$ExtNebApiPort")
         $args += @("--ext-neb-cmd", $extCmd, "--ext-neb-api-port", "$ExtNebApiPort", "--ext-neb-scale", "$ExtNebScale")
+        if ($hasAnySolo) {
+            $soloUser = if (-not [string]::IsNullOrWhiteSpace($LateSoloWallet)) { $LateSoloWallet } else { $NebWallet }
+            $extSoloCmd = Join-WinArgs @($extPath, "-a", "neb", "-o", "{SOLO_URL}", "-u", $soloUser, "-p", "x", "-d", "$GpuId", "--neb-dataset", $DatasetPath, "-b", "$ExtNebApiPort", "--api", "--api-port", "$ExtNebApiPort")
+            $args += @("--ext-neb-solo-cmd", $extSoloCmd)
+            $hasExtSolo = $true
+        }
     }
     $args += @("--smart-dual-file", $MarketJson)
     $argStr = Join-WinArgs $args
     $p = Start-Process -FilePath $NebMiner -ArgumentList $argStr -WorkingDirectory $BaseDir -WindowStyle Hidden -RedirectStandardOutput $NebLog -RedirectStandardError ($NebLog + ".err") -PassThru
     $ProcRef.Value = $p
-    Write-WLog "Started neb-combined-miner pid=$($p.Id) on GPU $GpuId (ext=$hasExt, --smart-dual-file $MarketJson)"
+    Write-WLog "Started neb-combined-miner pid=$($p.Id) on GPU $GpuId (ext=$hasExt, ext_solo=$hasExtSolo, --smart-dual-file $MarketJson)"
 }
 
 Write-WLog "Smart Dual Windows Watchdog starting in $BaseDir (GPU=$GpuId, ApiPort=$ApiPort, dev_fee=$PearlDevFee, enter=$EnterEdge, exit=$ExitEdge)"
