@@ -14,6 +14,16 @@ param(
     [double]$LateSoloFee = 0.015,
     [double]$LateEnterEdge = 1.15,
     [int]$LateFromHeight = 41940,
+    [string]$ExtNebMiner = "",
+    [int]$ExtNebApiPort = 4068,
+    [double]$ExtNebScale = 1.22,
+    [double]$EnterEdgeLight = 1.08,
+    [int]$LightM0Max = 4600,
+    [string]$LocalSoloBridgePool = "",
+    [string]$LocalNebNodeExe = "",
+    [string]$LocalNebNodeMinerLock = "",
+    [int]$LocalNebWorkPort = 18333,
+    [string]$LocalSoloBridgeScript = "",
     [string]$Strategy = "auto",
     [double]$FallbackPearlTh = 180.5,
     [double]$PearlPoolFee = 0.01,
@@ -72,6 +82,16 @@ if (Test-Path $ConfigJson) {
     if ($cfg.PSObject.Properties["LateSoloFee"] -and -not $PSBoundParameters.ContainsKey("LateSoloFee")) { $LateSoloFee = [double]$cfg.LateSoloFee }
     if ($cfg.PSObject.Properties["LateEnterEdge"] -and -not $PSBoundParameters.ContainsKey("LateEnterEdge")) { $LateEnterEdge = [double]$cfg.LateEnterEdge }
     if ($cfg.PSObject.Properties["LateFromHeight"] -and -not $PSBoundParameters.ContainsKey("LateFromHeight")) { $LateFromHeight = [int]$cfg.LateFromHeight }
+    if ($cfg.PSObject.Properties["ExtNebMiner"] -and -not $PSBoundParameters.ContainsKey("ExtNebMiner")) { $ExtNebMiner = [string]$cfg.ExtNebMiner }
+    if ($cfg.PSObject.Properties["ExtNebApiPort"] -and -not $PSBoundParameters.ContainsKey("ExtNebApiPort")) { $ExtNebApiPort = [int]$cfg.ExtNebApiPort }
+    if ($cfg.PSObject.Properties["ExtNebScale"] -and -not $PSBoundParameters.ContainsKey("ExtNebScale")) { $ExtNebScale = [double]$cfg.ExtNebScale }
+    if ($cfg.PSObject.Properties["EnterEdgeLight"] -and -not $PSBoundParameters.ContainsKey("EnterEdgeLight")) { $EnterEdgeLight = [double]$cfg.EnterEdgeLight }
+    if ($cfg.PSObject.Properties["LightM0Max"] -and -not $PSBoundParameters.ContainsKey("LightM0Max")) { $LightM0Max = [int]$cfg.LightM0Max }
+    if ($cfg.PSObject.Properties["LocalSoloBridgePool"] -and -not $PSBoundParameters.ContainsKey("LocalSoloBridgePool")) { $LocalSoloBridgePool = [string]$cfg.LocalSoloBridgePool }
+    if ($cfg.PSObject.Properties["LocalNebNodeExe"] -and -not $PSBoundParameters.ContainsKey("LocalNebNodeExe")) { $LocalNebNodeExe = [string]$cfg.LocalNebNodeExe }
+    if ($cfg.PSObject.Properties["LocalNebNodeMinerLock"] -and -not $PSBoundParameters.ContainsKey("LocalNebNodeMinerLock")) { $LocalNebNodeMinerLock = [string]$cfg.LocalNebNodeMinerLock }
+    if ($cfg.PSObject.Properties["LocalNebWorkPort"] -and -not $PSBoundParameters.ContainsKey("LocalNebWorkPort")) { $LocalNebWorkPort = [int]$cfg.LocalNebWorkPort }
+    if ($cfg.PSObject.Properties["LocalSoloBridgeScript"] -and -not $PSBoundParameters.ContainsKey("LocalSoloBridgeScript")) { $LocalSoloBridgeScript = [string]$cfg.LocalSoloBridgeScript }
     if ($cfg.PSObject.Properties["Strategy"] -and -not $PSBoundParameters.ContainsKey("Strategy")) { $Strategy = [string]$cfg.Strategy }
     if ($cfg.PSObject.Properties["FallbackPearlTh"] -and -not $PSBoundParameters.ContainsKey("FallbackPearlTh")) { $FallbackPearlTh = [double]$cfg.FallbackPearlTh }
     if ($cfg.PSObject.Properties["PearlPoolFee"] -and -not $PSBoundParameters.ContainsKey("PearlPoolFee")) { $PearlPoolFee = [double]$cfg.PearlPoolFee }
@@ -138,6 +158,14 @@ function Stop-MatchingMinerProcesses {
             if ($cmd -match "(?:^|\s)-a\s+$ApiPort(?:\s|$)" -or ($cmd -match "(?:^|\s)-d\s+$GpuId(?:\s|$)" -and ($cmd -match $escBase -or $GpuId -eq 0))) {
                 $hit = $true
             }
+        } elseif ($nm -eq "suprminer-neptune.exe") {
+            if ($cmd -match "(?:^|\s)-b\s+$ExtNebApiPort(?:\s|$)" -or $cmd -match $escBase) {
+                $hit = $true
+            }
+        } elseif ($nm -eq "neb-node.exe" -and $cmd -match $escBase) {
+            $hit = $true
+        } elseif ($nm -match "^python" -and $cmd -match "neb_solo_bridge\.py" -and $cmd -match $escBase) {
+            $hit = $true
         }
         if ($hit) {
             Stop-Process -Id ([int]$pr.ProcessId) -Force -ErrorAction SilentlyContinue
@@ -199,6 +227,16 @@ if ($InstallWatchdog) {
         LateSoloFee = $LateSoloFee
         LateEnterEdge = $LateEnterEdge
         LateFromHeight = $LateFromHeight
+        ExtNebMiner = $ExtNebMiner
+        ExtNebApiPort = $ExtNebApiPort
+        ExtNebScale = $ExtNebScale
+        EnterEdgeLight = $EnterEdgeLight
+        LightM0Max = $LightM0Max
+        LocalSoloBridgePool = $LocalSoloBridgePool
+        LocalNebNodeExe = $LocalNebNodeExe
+        LocalNebNodeMinerLock = $LocalNebNodeMinerLock
+        LocalNebWorkPort = $LocalNebWorkPort
+        LocalSoloBridgeScript = $LocalSoloBridgeScript
         Strategy = $Strategy
         FallbackPearlTh = $FallbackPearlTh
         PearlPoolFee = $PearlPoolFee
@@ -462,6 +500,18 @@ function Update-MarketJson {
     $newest11Ts = Update-BlockTimeRing -TipH $innovH -TipTs $innovTs -HeroBlocktimes $heroBlocktimes
     $blockAgeS = if ($newest11Ts -gt 0 -and $nowUnix -gt $newest11Ts) { [int]($nowUnix - $newest11Ts) } else { 0 }
     $nebPriceAgeOut = if ($script:LastNebPriceAt -gt 0) { [int][Math]::Max(0, $nowUnix - $script:LastNebPriceAt) } else { 999999 }
+    $ppsVsTheo = 1.0
+    try {
+        if ($null -ne $in -and $null -ne $in.network -and
+            $null -ne $in.network.pps_units_per_hs_day -and
+            $null -ne $in.network.difficulty -and [double]$in.network.difficulty -gt 0 -and
+            $null -ne $in.network.reward_to_miners -and [double]$in.network.reward_to_miners -gt 0) {
+            $theoUnits = (86400.0 * [double]$in.network.reward_to_miners) / [double]$in.network.difficulty
+            if ($theoUnits -gt 0) {
+                $ppsVsTheo = [Math]::Round(([double]$in.network.pps_units_per_hs_day / $theoUnits), 4)
+            }
+        }
+    } catch {}
     if ($ok) {
         $obj = [ordered]@{
             enabled = $true
@@ -470,12 +520,16 @@ function Update-MarketJson {
             neb_reward = [Math]::Round($nebRew, 4)
             neb_fee = $NebFee
             enter_edge = $EnterEdge
+            enter_edge_light = $EnterEdgeLight
+            light_m0_max = $LightM0Max
             exit_edge = $ExitEdge
+            ext_neb_scale = $ExtNebScale
             late_solo_fee = $LateSoloFee
             late_enter_edge = $LateEnterEdge
             late_from = $LateFromHeight
             newest11_ts = $newest11Ts
             tip_height = $script:TipHeight
+            pps_vs_theo = $ppsVsTheo
             prl_th = [Math]::Round($pearlTh, 3)
             prl_usd = [Math]::Round($prlUsd, 6)
             prl_dev_fee = $PearlDevFee
@@ -496,12 +550,16 @@ function Update-MarketJson {
             neb_reward = $NebReward
             neb_fee = $NebFee
             enter_edge = $EnterEdge
+            enter_edge_light = $EnterEdgeLight
+            light_m0_max = $LightM0Max
             exit_edge = $ExitEdge
+            ext_neb_scale = $ExtNebScale
             late_solo_fee = $LateSoloFee
             late_enter_edge = $LateEnterEdge
             late_from = $LateFromHeight
             newest11_ts = $newest11Ts
             tip_height = $script:TipHeight
+            pps_vs_theo = $ppsVsTheo
             prl_th = $pearlTh
             prl_usd = 0.0
             prl_dev_fee = $PearlDevFee
@@ -514,7 +572,7 @@ function Update-MarketJson {
     $jsonTxt = $obj | ConvertTo-Json -Compress
     [System.IO.File]::WriteAllText($tmp, $jsonTxt + "`n", (New-Object System.Text.UTF8Encoding $false))
     Move-Item -Path $tmp -Destination $MarketJson -Force
-    Write-WLog ('Market sync: enabled={0} prl_th={1:F1} prl=${2:F2}/d (dev={3:P0}) neb_usd=${4:F4} (age={5}s) rew={6:F1} tip={7} blk_age={8}s late_from={9}' -f $obj.enabled, $obj.prl_th, $obj.prl_usd_day, $PearlDevFee, $obj.neb_usd, $obj.neb_price_age_s, $obj.neb_reward, $obj.tip_height, $blockAgeS, $LateFromHeight)
+    Write-WLog ('Market sync: enabled={0} prl_th={1:F1} prl=${2:F2}/d (dev={3:P0}) neb_usd=${4:F4} (age={5}s) rew={6:F1} tip={7} blk_age={8}s pps_theo={9:F3} late_from={10}' -f $obj.enabled, $obj.prl_th, $obj.prl_usd_day, $PearlDevFee, $obj.neb_usd, $obj.neb_price_age_s, $obj.neb_reward, $obj.tip_height, $blockAgeS, $ppsVsTheo, $LateFromHeight)
 }
 
 function Ensure-PeakMiner {
@@ -555,12 +613,84 @@ function Ensure-PeakMiner {
     Write-WLog "Started PeakMiner pid=$($p.Id) on GPU $GpuId (API=127.0.0.1:$ApiPort, --api-control pause)"
 }
 
+function Resolve-RelPath {
+    param([string]$P)
+    if ([string]::IsNullOrWhiteSpace($P)) { return "" }
+    if ([System.IO.Path]::IsPathRooted($P)) { return $P }
+    return (Join-Path $BaseDir $P)
+}
+
+function Join-WinArgs {
+    param([string[]]$ArgList)
+    return ($ArgList | ForEach-Object {
+        $s = [string]$_
+        if ($s -match '[\s"]') { '"' + ($s -replace '(\\*)"', '$1$1\"') + '"' } else { $s }
+    }) -join ' '
+}
+
+function Ensure-LocalNebNode {
+    param([ref]$ProcRef)
+    if ([string]::IsNullOrWhiteSpace($LocalNebNodeExe) -or [string]::IsNullOrWhiteSpace($LocalNebNodeMinerLock)) { return }
+    $nodePath = Resolve-RelPath $LocalNebNodeExe
+    if (-not (Test-Path $nodePath)) { return }
+    if ($null -ne $ProcRef.Value -and -not $ProcRef.Value.HasExited) { return }
+    $escNode = [regex]::Escape($BaseDir)
+    Get-CimInstance Win32_Process -Filter "Name='neb-node.exe'" -ErrorAction SilentlyContinue | ForEach-Object {
+        if ([string]$_.CommandLine -match $escNode -or [string]$_.CommandLine -match "--work-port\s+$LocalNebWorkPort") {
+            Stop-Process -Id ([int]$_.ProcessId) -Force -ErrorAction SilentlyContinue
+        }
+    }
+    Start-Sleep -Milliseconds 200
+    $dataDir = Join-Path $BaseDir "neb_node_data"
+    $rpcPort = $LocalNebWorkPort + 1
+    $nodeOut = Join-Path $BaseDir "neb_node.log"
+    $nodeErr = Join-Path $BaseDir "neb_node.log.err"
+    $nArgs = Join-WinArgs @("--run", "--dataset", $DatasetPath, "--datadir", $dataDir, "--work-port", "$LocalNebWorkPort", "--rpc-port", "$rpcPort", "--miner-lock", $LocalNebNodeMinerLock)
+    $prevEnv = $env:NEB_LATE_AHEAD_SECS
+    try {
+        $env:NEB_LATE_AHEAD_SECS = "115"
+        $p = Start-Process -FilePath $nodePath -ArgumentList $nArgs -WorkingDirectory $BaseDir -WindowStyle Hidden -RedirectStandardOutput $nodeOut -RedirectStandardError $nodeErr -PassThru
+        $ProcRef.Value = $p
+        Write-WLog "Started local neb-node pid=$($p.Id) (NEB_LATE_AHEAD_SECS=115, work=127.0.0.1:$LocalNebWorkPort, lock=$($LocalNebNodeMinerLock.Substring(0,12))...)"
+    } finally {
+        $env:NEB_LATE_AHEAD_SECS = $prevEnv
+    }
+}
+
+function Ensure-LocalSoloBridge {
+    param([ref]$ProcRef)
+    if ([string]::IsNullOrWhiteSpace($LocalSoloBridgeScript)) { return }
+    $brPath = Resolve-RelPath $LocalSoloBridgeScript
+    if (-not (Test-Path $brPath)) { return }
+    if ($null -ne $ProcRef.Value -and -not $ProcRef.Value.HasExited) { return }
+    $pyCmd = Get-Command "python.exe" -ErrorAction SilentlyContinue
+    if (-not $pyCmd) { $pyCmd = Get-Command "python" -ErrorAction SilentlyContinue }
+    if (-not $pyCmd) { return }
+    Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match "^python" -and $_.CommandLine -match "neb_solo_bridge\.py" } | ForEach-Object {
+        Stop-Process -Id ([int]$_.ProcessId) -Force -ErrorAction SilentlyContinue
+    }
+    Start-Sleep -Milliseconds 200
+    $listenPort = 19596
+    if ($LocalSoloBridgePool -match ':(\d+)$') { $listenPort = [int]$matches[1] }
+    $brOut = Join-Path $BaseDir "neb_solo_bridge.log"
+    $brErr = Join-Path $BaseDir "neb_solo_bridge.log.err"
+    $bArgs = Join-WinArgs @($brPath, "--work-port", "$LocalNebWorkPort", "--listen-port", "$listenPort", "--market-json", $MarketJson)
+    $p = Start-Process -FilePath $pyCmd.Source -ArgumentList $bArgs -WorkingDirectory $BaseDir -WindowStyle Hidden -RedirectStandardOutput $brOut -RedirectStandardError $brErr -PassThru
+    $ProcRef.Value = $p
+    Write-WLog "Started local neb_solo_bridge pid=$($p.Id) (work=$LocalNebWorkPort -> stratum=127.0.0.1:$listenPort)"
+}
+
 function Ensure-NebMiner {
     param([ref]$ProcRef)
     if ($null -ne $ProcRef.Value -and -not $ProcRef.Value.HasExited) { return }
     Get-CimInstance Win32_Process -Filter "Name='neb-combined-miner.exe'" -ErrorAction SilentlyContinue | ForEach-Object {
         if ([string]$_.CommandLine -match [regex]::Escape($MarketJson) -or
             ([string]$_.CommandLine -match "--gpu\s+$GpuId(?:\s|$)" -and [string]$_.CommandLine -match [regex]::Escape($BaseDir))) {
+            Stop-Process -Id ([int]$_.ProcessId) -Force -ErrorAction SilentlyContinue
+        }
+    }
+    Get-CimInstance Win32_Process -Filter "Name='suprminer-neptune.exe'" -ErrorAction SilentlyContinue | ForEach-Object {
+        if ([string]$_.CommandLine -match "(?:^|\s)-b\s+$ExtNebApiPort(?:\s|$)") {
             Stop-Process -Id ([int]$_.ProcessId) -Force -ErrorAction SilentlyContinue
         }
     }
@@ -578,16 +708,33 @@ function Ensure-NebMiner {
     if (-not [string]::IsNullOrWhiteSpace($ApiKey)) {
         $args += @("--pearl-api-key", $ApiKey)
     }
+    $hasAnySolo = $false
+    if (-not [string]::IsNullOrWhiteSpace($LocalSoloBridgePool)) {
+        $args += @("--late-solo-pool", $LocalSoloBridgePool)
+        $hasAnySolo = $true
+    }
     if (-not [string]::IsNullOrWhiteSpace($LateSoloPool)) {
-        $args += @("--late-solo-pool", $LateSoloPool, "--late-from", "$LateFromHeight")
+        $args += @("--late-solo-pool", $LateSoloPool)
+        $hasAnySolo = $true
+    }
+    if ($hasAnySolo) {
+        $args += @("--late-from", "$LateFromHeight")
         if (-not [string]::IsNullOrWhiteSpace($LateSoloWallet)) {
             $args += @("--late-solo-wallet", $LateSoloWallet)
         }
     }
+    $extPath = Resolve-RelPath $ExtNebMiner
+    $hasExt = (-not [string]::IsNullOrWhiteSpace($extPath)) -and (Test-Path $extPath)
+    if ($hasExt) {
+        $extPoolUrl = ($NebPool -replace '^tls://', 'stratum+ssl://' -replace '^ssl://', 'stratum+ssl://' -replace '^tcp://', 'stratum+tcp://')
+        $extCmd = Join-WinArgs @($extPath, "-a", "neb", "-o", $extPoolUrl, "-u", $NebWallet, "-p", "x", "-d", "$GpuId", "--neb-dataset", $DatasetPath, "-b", "$ExtNebApiPort", "--api", "--api-port", "$ExtNebApiPort")
+        $args += @("--ext-neb-cmd", $extCmd, "--ext-neb-api-port", "$ExtNebApiPort", "--ext-neb-scale", "$ExtNebScale")
+    }
     $args += @("--smart-dual-file", $MarketJson)
-    $p = Start-Process -FilePath $NebMiner -ArgumentList $args -WorkingDirectory $BaseDir -WindowStyle Hidden -RedirectStandardOutput $NebLog -RedirectStandardError ($NebLog + ".err") -PassThru
+    $argStr = Join-WinArgs $args
+    $p = Start-Process -FilePath $NebMiner -ArgumentList $argStr -WorkingDirectory $BaseDir -WindowStyle Hidden -RedirectStandardOutput $NebLog -RedirectStandardError ($NebLog + ".err") -PassThru
     $ProcRef.Value = $p
-    Write-WLog "Started neb-combined-miner pid=$($p.Id) on GPU $GpuId (--smart-dual-file $MarketJson)"
+    Write-WLog "Started neb-combined-miner pid=$($p.Id) on GPU $GpuId (ext=$hasExt, --smart-dual-file $MarketJson)"
 }
 
 Write-WLog "Smart Dual Windows Watchdog starting in $BaseDir (GPU=$GpuId, ApiPort=$ApiPort, dev_fee=$PearlDevFee, enter=$EnterEdge, exit=$ExitEdge)"
@@ -601,10 +748,14 @@ if ($RunOnce) {
 
 $peakProc = $null
 $nebProc = $null
+$nodeProc = $null
+$bridgeProc = $null
 $lastMarketPoll = Get-Date
 $idleZeroStreak = 0
 
 try {
+    Ensure-LocalNebNode ([ref]$nodeProc)
+    Ensure-LocalSoloBridge ([ref]$bridgeProc)
     Ensure-PeakMiner ([ref]$peakProc)
     Start-Sleep -Seconds 2
     Ensure-NebMiner ([ref]$nebProc)
@@ -613,6 +764,8 @@ try {
         Start-Sleep -Seconds 5
         $leaseLock = Join-Path $BaseDir ".bench_lease.lock"
         $leaseActive = (Test-Path $leaseLock) -and (((Get-Date).ToUniversalTime() - (Get-Item $leaseLock).LastWriteTimeUtc).TotalMinutes -lt 5.0)
+        Ensure-LocalNebNode ([ref]$nodeProc)
+        Ensure-LocalSoloBridge ([ref]$bridgeProc)
         Ensure-PeakMiner ([ref]$peakProc)
         if (-not $leaseActive) {
             Ensure-NebMiner ([ref]$nebProc)
