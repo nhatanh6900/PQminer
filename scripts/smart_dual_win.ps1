@@ -9,6 +9,11 @@ param(
     [string]$NebWallet = "",
     [string]$NebPool = "tls://fast-hk1.innovlab.cc:4370",
     [string]$NebPoolFailover = "tls://hk.innovlab.cc:4370",
+    [string]$LateSoloPool = "tls://solo-neb.2miners.com:19595",
+    [string]$LateSoloWallet = "",
+    [double]$LateSoloFee = 0.015,
+    [double]$LateEnterEdge = 1.15,
+    [int]$LateFromHeight = 41940,
     [string]$Strategy = "auto",
     [double]$FallbackPearlTh = 180.5,
     [double]$PearlPoolFee = 0.01,
@@ -62,6 +67,11 @@ if (Test-Path $ConfigJson) {
     if ($cfg.PSObject.Properties["NebWallet"] -and -not $PSBoundParameters.ContainsKey("NebWallet")) { $NebWallet = [string]$cfg.NebWallet }
     if ($cfg.PSObject.Properties["NebPool"] -and -not $PSBoundParameters.ContainsKey("NebPool")) { $NebPool = [string]$cfg.NebPool }
     if ($cfg.PSObject.Properties["NebPoolFailover"] -and -not $PSBoundParameters.ContainsKey("NebPoolFailover")) { $NebPoolFailover = [string]$cfg.NebPoolFailover }
+    if ($cfg.PSObject.Properties["LateSoloPool"] -and -not $PSBoundParameters.ContainsKey("LateSoloPool")) { $LateSoloPool = [string]$cfg.LateSoloPool }
+    if ($cfg.PSObject.Properties["LateSoloWallet"] -and -not $PSBoundParameters.ContainsKey("LateSoloWallet")) { $LateSoloWallet = [string]$cfg.LateSoloWallet }
+    if ($cfg.PSObject.Properties["LateSoloFee"] -and -not $PSBoundParameters.ContainsKey("LateSoloFee")) { $LateSoloFee = [double]$cfg.LateSoloFee }
+    if ($cfg.PSObject.Properties["LateEnterEdge"] -and -not $PSBoundParameters.ContainsKey("LateEnterEdge")) { $LateEnterEdge = [double]$cfg.LateEnterEdge }
+    if ($cfg.PSObject.Properties["LateFromHeight"] -and -not $PSBoundParameters.ContainsKey("LateFromHeight")) { $LateFromHeight = [int]$cfg.LateFromHeight }
     if ($cfg.PSObject.Properties["Strategy"] -and -not $PSBoundParameters.ContainsKey("Strategy")) { $Strategy = [string]$cfg.Strategy }
     if ($cfg.PSObject.Properties["FallbackPearlTh"] -and -not $PSBoundParameters.ContainsKey("FallbackPearlTh")) { $FallbackPearlTh = [double]$cfg.FallbackPearlTh }
     if ($cfg.PSObject.Properties["PearlPoolFee"] -and -not $PSBoundParameters.ContainsKey("PearlPoolFee")) { $PearlPoolFee = [double]$cfg.PearlPoolFee }
@@ -184,6 +194,11 @@ if ($InstallWatchdog) {
         NebWallet = $NebWallet
         NebPool = $NebPool
         NebPoolFailover = $NebPoolFailover
+        LateSoloPool = $LateSoloPool
+        LateSoloWallet = $LateSoloWallet
+        LateSoloFee = $LateSoloFee
+        LateEnterEdge = $LateEnterEdge
+        LateFromHeight = $LateFromHeight
         Strategy = $Strategy
         FallbackPearlTh = $FallbackPearlTh
         PearlPoolFee = $PearlPoolFee
@@ -276,34 +291,93 @@ function Fetch-JsonUrl {
 
 $script:LastValidMarket = $null
 $script:LastPearlTh = $FallbackPearlTh
+$script:LowPearlStreak = 0
 $script:LastNebUsd = 0.0
 $script:LastNebPriceAt = 0
 $script:LastNebReward = $NebReward
+$script:BlockTimeMap = @{}
+$script:TipHeight = 0
 
 function Get-LivePeakPearlTh {
     try {
         $hdrs = @{}
         if (-not [string]::IsNullOrWhiteSpace($ApiKey)) { $hdrs["X-API-Key"] = $ApiKey }
         $sum = Fetch-JsonUrl -Url "http://127.0.0.1:$ApiPort/summary" -TimeoutSec 2 -Headers $hdrs
-        if ($null -ne $sum -and $null -ne $sum.gpus -and $sum.gpus.Count -gt 0) {
+        if ($null -eq $sum) { return $script:LastPearlTh }
+        if (($sum.PSObject.Properties["paused"] -and [bool]$sum.paused) -or
+            ($sum.PSObject.Properties["state"] -and [string]$sum.state -eq "paused")) {
+            return $script:LastPearlTh
+        }
+        $th = 0.0
+        if ($null -ne $sum.gpus -and $sum.gpus.Count -gt 0) {
+            if (($sum.gpus[0].PSObject.Properties["paused"] -and [bool]$sum.gpus[0].paused) -or
+                ($sum.gpus[0].PSObject.Properties["active"] -and -not [bool]$sum.gpus[0].active)) {
+                return $script:LastPearlTh
+            }
             $hs = 0.0
             foreach ($g in $sum.gpus) {
                 if ($null -ne $g.hashrate) { $hs += [double]$g.hashrate }
             }
             $th = $hs / 1e12
-            if ($th -gt 10.0) {
-                $script:LastPearlTh = $th
-                return $th
-            }
-        } elseif ($null -ne $sum -and $null -ne $sum.hashrate) {
+        } elseif ($null -ne $sum.hashrate) {
             $th = ([double]$sum.hashrate) / 1e12
-            if ($th -gt 10.0) {
+        }
+        if ($th -gt 10.0) {
+            $floorTh = 0.90 * [Math]::Max($FallbackPearlTh, $script:LastPearlTh)
+            if ($th -ge $floorTh) {
                 $script:LastPearlTh = $th
-                return $th
+                $script:LowPearlStreak = 0
+            } else {
+                $script:LowPearlStreak++
+                if ($script:LowPearlStreak -ge 3) {
+                    $script:LastPearlTh = $th
+                    $script:LowPearlStreak = 0
+                }
             }
+            return $script:LastPearlTh
         }
     } catch {}
     return $script:LastPearlTh
+}
+
+function Update-BlockTimeRing {
+    param([int]$TipH, [long]$TipTs, $HeroBlocktimes)
+    if ($TipH -gt 0 -and $TipTs -gt 0) {
+        $script:TipHeight = $TipH
+        $script:BlockTimeMap[$TipH] = [long]$TipTs
+    }
+    if ($script:BlockTimeMap.Count -lt 11 -and $TipH -gt 0 -and $TipTs -gt 0 -and $null -ne $HeroBlocktimes -and $HeroBlocktimes.Count -gt 0) {
+        # Backfill up to 10 predecessor block timestamps from HeroMiners delta list ([height, dt_sec])
+        $dtByH = @{}
+        foreach ($pair in $HeroBlocktimes) {
+            if ($pair.Count -ge 2) {
+                $dtByH[[int]$pair[0]] = [long]$pair[1]
+            }
+        }
+        $curH = $TipH
+        $curTs = [long]$TipTs
+        for ($step = 0; $step -lt 10 -and $curH -gt 1; $step++) {
+            $dt = if ($dtByH.ContainsKey($curH)) { [long]$dtByH[$curH] } else { 60 }
+            $prevH = $curH - 1
+            $prevTs = $curTs - [Math]::Max(1, $dt)
+            if (-not $script:BlockTimeMap.ContainsKey($prevH)) {
+                $script:BlockTimeMap[$prevH] = $prevTs
+            }
+            $curH = $prevH
+            $curTs = $prevTs
+        }
+    }
+    if ($script:BlockTimeMap.Count -gt 11) {
+        $keysToKeep = $script:BlockTimeMap.Keys | Sort-Object -Descending | Select-Object -First 11
+        $trimmed = @{}
+        foreach ($k in $keysToKeep) { $trimmed[$k] = $script:BlockTimeMap[$k] }
+        $script:BlockTimeMap = $trimmed
+    }
+    $newest = [long]0
+    foreach ($v in $script:BlockTimeMap.Values) {
+        if ([long]$v -gt $newest) { $newest = [long]$v }
+    }
+    return $newest
 }
 
 function Update-MarketJson {
@@ -313,6 +387,9 @@ function Update-MarketJson {
     $prlUsd = 0.0
     $nebUsd = 0.0
     $nebRew = $script:LastNebReward
+    $heroBlocktimes = $null
+    $innovH = 0
+    $innovTs = [long]0
     $ok = $false
 
     try {
@@ -328,6 +405,9 @@ function Update-MarketJson {
 
         try {
             $hn = Fetch-JsonUrl -Url "https://neb.herominers.com/api/stats" -TimeoutSec 8
+            if ($null -ne $hn.network -and $null -ne $hn.network.blocktimes) {
+                $heroBlocktimes = $hn.network.blocktimes
+            }
             if ($null -ne $hn.charts -and $null -ne $hn.charts.price -and $hn.charts.price.Count -gt 0) {
                 $p = [double]$hn.charts.price[-1][1]
                 if ($p -gt 0) {
@@ -357,8 +437,16 @@ function Update-MarketJson {
         }
         try {
             $in = Fetch-JsonUrl -Url "https://neb.innovlab.cc/api/v1/stats" -TimeoutSec 6
-            if ($null -ne $in.network -and $null -ne $in.network.reward_to_miners -and [double]$in.network.reward_to_miners -gt 0) {
-                $nebRew = [double]$in.network.reward_to_miners / 1e8
+            if ($null -ne $in.network) {
+                if ($null -ne $in.network.reward_to_miners -and [double]$in.network.reward_to_miners -gt 0) {
+                    $nebRew = [double]$in.network.reward_to_miners / 1e8
+                }
+                if ($null -ne $in.network.height -and [int]$in.network.height -gt 0) {
+                    $innovH = [int]$in.network.height
+                }
+                if ($null -ne $in.network.last_block_time -and [long]$in.network.last_block_time -gt 0) {
+                    $innovTs = [long]$in.network.last_block_time
+                }
             }
         } catch {}
 
@@ -371,6 +459,8 @@ function Update-MarketJson {
         Write-WLog "WARN Market poll failed: $_"
     }
 
+    $newest11Ts = Update-BlockTimeRing -TipH $innovH -TipTs $innovTs -HeroBlocktimes $heroBlocktimes
+    $blockAgeS = if ($newest11Ts -gt 0 -and $nowUnix -gt $newest11Ts) { [int]($nowUnix - $newest11Ts) } else { 0 }
     $nebPriceAgeOut = if ($script:LastNebPriceAt -gt 0) { [int][Math]::Max(0, $nowUnix - $script:LastNebPriceAt) } else { 999999 }
     if ($ok) {
         $obj = [ordered]@{
@@ -381,6 +471,11 @@ function Update-MarketJson {
             neb_fee = $NebFee
             enter_edge = $EnterEdge
             exit_edge = $ExitEdge
+            late_solo_fee = $LateSoloFee
+            late_enter_edge = $LateEnterEdge
+            late_from = $LateFromHeight
+            newest11_ts = $newest11Ts
+            tip_height = $script:TipHeight
             prl_th = [Math]::Round($pearlTh, 3)
             prl_usd = [Math]::Round($prlUsd, 6)
             prl_dev_fee = $PearlDevFee
@@ -391,6 +486,8 @@ function Update-MarketJson {
     } elseif ($null -ne $script:LastValidMarket -and $nebPriceAgeOut -le 600) {
         $obj = $script:LastValidMarket
         $obj.neb_price_age_s = $nebPriceAgeOut
+        if ($newest11Ts -gt 0) { $obj.newest11_ts = $newest11Ts }
+        if ($script:TipHeight -gt 0) { $obj.tip_height = $script:TipHeight }
     } else {
         $obj = [ordered]@{
             enabled = $false
@@ -400,6 +497,11 @@ function Update-MarketJson {
             neb_fee = $NebFee
             enter_edge = $EnterEdge
             exit_edge = $ExitEdge
+            late_solo_fee = $LateSoloFee
+            late_enter_edge = $LateEnterEdge
+            late_from = $LateFromHeight
+            newest11_ts = $newest11Ts
+            tip_height = $script:TipHeight
             prl_th = $pearlTh
             prl_usd = 0.0
             prl_dev_fee = $PearlDevFee
@@ -412,7 +514,7 @@ function Update-MarketJson {
     $jsonTxt = $obj | ConvertTo-Json -Compress
     [System.IO.File]::WriteAllText($tmp, $jsonTxt + "`n", (New-Object System.Text.UTF8Encoding $false))
     Move-Item -Path $tmp -Destination $MarketJson -Force
-    Write-WLog ('Market sync: enabled={0} prl_th={1:F1} prl=${2:F2}/d (dev={3:P0}) neb_usd=${4:F4} (age={5}s) rew={6:F1} fee={7:F2}' -f $obj.enabled, $obj.prl_th, $obj.prl_usd_day, $PearlDevFee, $obj.neb_usd, $obj.neb_price_age_s, $obj.neb_reward, $obj.neb_fee)
+    Write-WLog ('Market sync: enabled={0} prl_th={1:F1} prl=${2:F2}/d (dev={3:P0}) neb_usd=${4:F4} (age={5}s) rew={6:F1} tip={7} blk_age={8}s late_from={9}' -f $obj.enabled, $obj.prl_th, $obj.prl_usd_day, $PearlDevFee, $obj.neb_usd, $obj.neb_price_age_s, $obj.neb_reward, $obj.tip_height, $blockAgeS, $LateFromHeight)
 }
 
 function Ensure-PeakMiner {
@@ -476,6 +578,12 @@ function Ensure-NebMiner {
     if (-not [string]::IsNullOrWhiteSpace($ApiKey)) {
         $args += @("--pearl-api-key", $ApiKey)
     }
+    if (-not [string]::IsNullOrWhiteSpace($LateSoloPool)) {
+        $args += @("--late-solo-pool", $LateSoloPool, "--late-from", "$LateFromHeight")
+        if (-not [string]::IsNullOrWhiteSpace($LateSoloWallet)) {
+            $args += @("--late-solo-wallet", $LateSoloWallet)
+        }
+    }
     $args += @("--smart-dual-file", $MarketJson)
     $p = Start-Process -FilePath $NebMiner -ArgumentList $args -WorkingDirectory $BaseDir -WindowStyle Hidden -RedirectStandardOutput $NebLog -RedirectStandardError ($NebLog + ".err") -PassThru
     $ProcRef.Value = $p
@@ -503,29 +611,39 @@ try {
 
     while ($true) {
         Start-Sleep -Seconds 5
+        $leaseLock = Join-Path $BaseDir ".bench_lease.lock"
+        $leaseActive = (Test-Path $leaseLock) -and (((Get-Date).ToUniversalTime() - (Get-Item $leaseLock).LastWriteTimeUtc).TotalMinutes -lt 5.0)
         Ensure-PeakMiner ([ref]$peakProc)
-        Ensure-NebMiner ([ref]$nebProc)
+        if (-not $leaseActive) {
+            Ensure-NebMiner ([ref]$nebProc)
+        } else {
+            $idleZeroStreak = 0
+        }
         if ($null -ne $peakProc -and -not $peakProc.HasExited) {
             try {
-                $uRaw = & nvidia-smi -i $GpuId --query-gpu=utilization.gpu --format=csv,noheader,nounits 2>$null
-                $uVal = [int][double](($uRaw | Select-Object -First 1).Trim())
-                if ($uVal -lt 5) {
-                    $idleZeroStreak++
-                    if ($idleZeroStreak -ge 6) {
-                        $hdrs = @{}
-                        if (-not [string]::IsNullOrWhiteSpace($ApiKey)) { $hdrs["X-API-Key"] = $ApiKey }
-                        $rcCode = 0
-                        try {
-                            $r = Invoke-WebRequest -Method Post -Uri "http://127.0.0.1:$ApiPort/control/resume" -Headers $hdrs -Body "{}" -ContentType "application/json" -TimeoutSec 3 -UseBasicParsing
-                            $rcCode = [int]$r.StatusCode
-                        } catch {
-                            if ($_.Exception.Response) { $rcCode = [int]$_.Exception.Response.StatusCode }
+                if ($leaseActive) {
+                    $idleZeroStreak = 0
+                } else {
+                    $uRaw = & nvidia-smi -i $GpuId --query-gpu=utilization.gpu --format=csv,noheader,nounits 2>$null
+                    $uVal = [int][double](($uRaw | Select-Object -First 1).Trim())
+                    if ($uVal -lt 5) {
+                        $idleZeroStreak++
+                        if ($idleZeroStreak -ge 6) {
+                            $hdrs = @{}
+                            if (-not [string]::IsNullOrWhiteSpace($ApiKey)) { $hdrs["X-API-Key"] = $ApiKey }
+                            $rcCode = 0
+                            try {
+                                $r = Invoke-WebRequest -Method Post -Uri "http://127.0.0.1:$ApiPort/control/resume" -Headers $hdrs -Body "{}" -ContentType "application/json" -TimeoutSec 3 -UseBasicParsing
+                                $rcCode = [int]$r.StatusCode
+                            } catch {
+                                if ($_.Exception.Response) { $rcCode = [int]$_.Exception.Response.StatusCode }
+                            }
+                            Write-WLog "[WATCHDOG] GPU $GpuId idle >=30s (util=$uVal%) -> recovery /control/resume http=$rcCode"
+                            $idleZeroStreak = 0
                         }
-                        Write-WLog "[WATCHDOG] GPU $GpuId idle >=30s (util=$uVal%) -> recovery /control/resume http=$rcCode"
+                    } else {
                         $idleZeroStreak = 0
                     }
-                } else {
-                    $idleZeroStreak = 0
                 }
             } catch {
                 $idleZeroStreak = 0
