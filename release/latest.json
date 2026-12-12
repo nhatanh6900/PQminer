@@ -1,9 +1,9 @@
 {
     "schema":  "pqminer.release.v1",
-    "tag":  "v4.8.1",
-    "title":  "PQminer v4.8.1 — Light-Block lut23 970.949 MH/s (exp_027, 4-Arch 0-Spill)",
-    "code_commit":  "e3c2bc847cf257246d5d68cfd7c69a7a301280c81fe3ec8f30de2f8f796e2f18",
-    "published_at":  "2026-12-10T22:13:39Z",
+    "tag":  "v4.9.0",
+    "title":  "PQminer v4.9.0 - NEB v1.2.0 Local SOLO Bridge \u0026 External suprminer Integration",
+    "code_commit":  "d9f2a6d93e049a827dd3568189cd365f5854c871aaa3e76365dd1fd59ed9e463",
+    "published_at":  "2026-12-12T08:48:54Z",
     "fork_height":  30420,
     "default_elec_usd_kwh":  0,
     "gpu_profiles_count":  37,
@@ -24,39 +24,39 @@
     "auto_update_cmd":  "curl -fsSL https://raw.githubusercontent.com/nhatanh6900/PQminer/main/scripts/auto_update.sh | bash -s -- --apply",
     "auto_update_cmd_linux":  "curl -fsSL https://raw.githubusercontent.com/nhatanh6900/PQminer/main/scripts/auto_update.sh | bash -s -- --apply",
     "auto_update_cmd_win":  "irm https://raw.githubusercontent.com/nhatanh6900/PQminer/main/scripts/auto_update.ps1 -OutFile auto_update.ps1; powershell -ExecutionPolicy Bypass -File .\\auto_update.ps1 -Apply",
-    "hiveos_custom_url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.8.1/PQminer-Release-v4.8.1-HiveOS.tar.gz",
+    "hiveos_custom_url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.9.0/PQminer-Release-v4.9.0-HiveOS.tar.gz",
     "assets":  {
                    "linux_x64":  {
-                                     "name":  "PQminer-Release-v4.8.1-Linux-x64.tar.gz",
-                                     "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.8.1/PQminer-Release-v4.8.1-Linux-x64.tar.gz",
-                                     "sha256":  "86fe1012aae6bf2e025a2741f13bd374e75a511d9e1b9409d34ebe6f887825cd",
-                                     "size":  6717055
+                                     "name":  "PQminer-Release-v4.9.0-Linux-x64.tar.gz",
+                                     "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.9.0/PQminer-Release-v4.9.0-Linux-x64.tar.gz",
+                                     "sha256":  "283e12663483d5fc6c27c20a0ec8a810b27005a80f84a80dc2edd6775c9ec73d",
+                                     "size":  6231804
                                  },
                    "hiveos":  {
-                                  "name":  "PQminer-Release-v4.8.1-HiveOS.tar.gz",
-                                  "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.8.1/PQminer-Release-v4.8.1-HiveOS.tar.gz",
-                                  "sha256":  "d0623cf404cb9a98a84217dedea4b6d2a01c314c7c20886725e27a5369d3b424",
-                                  "size":  6708613
+                                  "name":  "PQminer-Release-v4.9.0-HiveOS.tar.gz",
+                                  "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.9.0/PQminer-Release-v4.9.0-HiveOS.tar.gz",
+                                  "sha256":  "1edcdcea8ac57e602ea8e40cb9ecbffb5f9e620f6b97c1a4e621f5bdb2cd35a2",
+                                  "size":  6216208
                               },
                    "source":  {
-                                  "name":  "PQminer-Release-v4.8.1-Source.tar.gz",
-                                  "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.8.1/PQminer-Release-v4.8.1-Source.tar.gz",
-                                  "sha256":  "8bc5f75826b93b28f3a15207da5b32e7454ac7bf41d9a78a945e7b268fbf8d8e",
-                                  "size":  331038
+                                  "name":  "PQminer-Release-v4.9.0-Source.tar.gz",
+                                  "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.9.0/PQminer-Release-v4.9.0-Source.tar.gz",
+                                  "sha256":  "3fafdd463df194f79a825d5596e5c1edb07fd987857fec37d07bfa275caaf673",
+                                  "size":  352482
                               },
                    "sha256sums":  {
                                       "name":  "SHA256SUMS.txt",
-                                      "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.8.1/SHA256SUMS.txt"
+                                      "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.9.0/SHA256SUMS.txt"
                                   },
                    "sha256sums_sig":  {
                                           "name":  "SHA256SUMS.txt.asc",
-                                          "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.8.1/SHA256SUMS.txt.asc"
+                                          "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.9.0/SHA256SUMS.txt.asc"
                                       },
                    "win64":  {
-                                 "name":  "PQminer-Release-v4.8.1-Win64.zip",
-                                 "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.8.1/PQminer-Release-v4.8.1-Win64.zip",
-                                 "sha256":  "4e0aaa539267bc6523a63d9d7e9fc610e4085e1e70537e0e97f94fa2c0b844a5",
-                                 "size":  5763522
+                                 "name":  "PQminer-Release-v4.9.0-Win64.zip",
+                                 "url":  "https://github.com/nhatanh6900/PQminer/releases/download/v4.9.0/PQminer-Release-v4.9.0-Win64.zip",
+                                 "sha256":  "a34d2b7656d6dca1ec59babfa00fa823bd2e326e6b4adc24fffd374cbbfc613c",
+                                 "size":  5787506
                              }
                }
 }
