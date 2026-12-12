@@ -1,6 +1,6 @@
-# PQminer — Open-Source NEB v1.1.0 CUDA Miner & Pearl Smart Dual (`v4.8.1`)
+# PQminer - Open-Source NEB v1.2.0 / Pearl Smart Dual Miner (`v4.9.0`)
 
-> **Latest Release / Phiên bản mới nhất:** `v4.8.1` (100% Stage-1 `IMAD` FMA-Pipe Balance, Packed `wq_r`, Rolled `ChaCha8<1>`, & 8 GB `R1` Unlock)
+> **Latest Release / Phiên bản mới nhất:** `v4.9.0` (NEB `v1.2.0` Late-Block Local SOLO Bridge `+115s` + External `suprminer` Self-Calibrating Integration)
 > **License / Giấy phép:** MIT (100% open source C++17 / CUDA / Python / PowerShell, **0% dev fee** in `neb-combined-miner` & `pqminer-v3-hop`, no telemetry)
 > **Supported GPUs / GPU hỗ trợ:** NVIDIA Consumer GPUs (`sm_75` RTX 20, `sm_86` RTX 30, `sm_89` RTX 40, `sm_120` RTX 50)
 > **Releases:** [GitHub Releases](https://github.com/nhatanh6900/PQminer/releases) | **Manifest:** [`release/latest.json`](release/latest.json) *(64-hex `code_commit` — this repository uses native Git SHA-256 `objectformat=sha256`)*
@@ -17,7 +17,13 @@
 
 1. **100% Open-Source CUDA NEB v1.1.0 Engine (`0%` dev fee):** Inspectable CUDA/PTX implementation for RTX 20/30/40/50 (`sm_75`, `sm_86`, `sm_89`, `sm_120`) alongside a built-in CPU bit-exact verification harness (`test-combined-ref`).
 2. **Automated PRL <-> NEB Smart Dual Switcher:** Continuously prices Pearl (`PRL`, accounting for `1%` HeroMiners pool fee + `2%` PeakMiner dev fee, or `0%` with `pqminer-v3-hop`) vs NEB v1.1.0 using live network difficulty, exact per-block `(M0, M1)` CPU-counted lookup rates, enter/exit hysteresis (`1.15 / 1.00`), and fail-closed stale-price protection. Note: default InnovLab PPS uses `3%` fee; 1% PPLNS pools (HeroMiners / 2Miners / InnovLab `x`) can also be configured via `-NebFee` / `--neb-fee`.
-3. **What's New in `v4.8.0` (Measured AlphaEvolve Gains over `v4.7.1`):**
+3. **What's New in `v4.9.0` (NEB `v1.2.0` Fork Ready + External `suprminer` Orchestration):**
+   - **External NEB Backend Integration (`--ext-neb-cmd`, `--ext-neb-api-port`, `--ext-neb-scale`):** Delegate NEB PPS rounds to a third-party `neb-pool/1` miner such as `suprminer` while `PQminer` handles per-block profitability math, dynamic light-block entry (`EnterLightEdge = 1.08`), PeakMiner pause/resume synchronization, Windows JobObject child cleanup, and automatic 3-strike fallback back to PQminer's built-in CUDA engine.
+   - **3-Bucket Self-Calibration (`EffCalib` -> `smart_dual_calib.json`):** Continuously measures live accepted share rates across M0 buckets (`< 4300`, `4300..5000`, `> 5000`) and adapts expected hashrate multipliers for both native and external backends.
+   - **Note on Third-Party Binaries:** Prebuilt closed-source binaries (`suprminer`, `PeakMiner`) are **NOT bundled** in this repository or release archives. Download official upstream binaries separately and pass `-ExtNebMiner <path>` to `scripts\smart_dual_win.ps1`.
+   - **Local NEB `v1.2.0` Late-Block SOLO Bridge (`scripts/neb_solo_bridge.py` + `patches/neb_node_late_ahead.patch`):** Supports NEB `v1.2.0` Late-Block consensus starting at mainnet block `41940` (`>= 900s` target doubles up to `32x`), prioritizing multiple SOLO Stratum endpoints by highest `late_shift` (`--late-solo-pool tcp://127.0.0.1:19596` `0%` fee local bridge + `tls://solo-neb.2miners.com:19595` failover). Apply `patches/neb_node_late_ahead.patch` to `SilasEigen/neb` (`neb-work`) to build a local `neb-node` with `NEB_LATE_AHEAD_SECS=115`, then run `python scripts/neb_solo_bridge.py --work-port 18333 --listen-port 19596 --market-json smart_dual_market.json`.
+
+4. **Previous Core Engine Upgrades (`v4.8.0` / `v4.8.1`):**
    - **RTX 5070 Ti (`sm_120`) Light-Block `lut23` (`M0=4116, M1=996`):** **`915.97 MH/s`** 2-run average (`936.39 MH/s` peak, `12.75 GH/s` raw scan) vs `790.62 MH/s` in `v4.7.1` (**`+15.85%`**); `heavy_hybrid43` (`M0=5352, M1=1346`) jumped from `257.19` -> **`292.89 MH/s`** (**`+13.9%`**).
    - **RTX 5060 Ti 8 GB (`sm_120`) Light-Block `lut23`:** **`415.68 MH/s`** vs `375.30 MH/s` (**`+10.76%`**).
    - **Stage-1 Architecture Upgrades:** 100% 2-op `IMAD` (`mad.lo.u32`) Stage-1 ALU/FMA pipe split, 1 KB SMEM `wq_r` `(k0, r0, r1)` packing (eliminating duplicate `ChaCha8<0>` in `c_lut23_eval_slot`), and rolled `ChaCha8<1>` (`#pragma unroll 1`) with **`0 B` hot spill across `sm_75 / sm_86 / sm_89 / sm_120`**.
@@ -72,9 +78,9 @@ Auto-updater strict GPG verification:
   curl -fsSL https://raw.githubusercontent.com/nhatanh6900/PQminer/main/scripts/auto_update.sh -o auto_update.sh
   chmod +x auto_update.sh && ./auto_update.sh --apply --require-gpg
   ```
-- **HiveOS Custom Miner (`neb_tess_dual_v3`, version `4.8.0`):**
+- **HiveOS Custom Miner (`neb_tess_dual_v3`, version `4.9.0`):**
   ```text
-  https://github.com/nhatanh6900/PQminer/releases/download/v4.8.1/PQminer-Release-v4.8.1-HiveOS.tar.gz
+  https://github.com/nhatanh6900/PQminer/releases/download/v4.9.0/PQminer-Release-v4.9.0-HiveOS.tar.gz
   ```
   Pool URL: `fast-hk1.innovlab.cc:4370,hk.innovlab.cc:4370,neb.innovlab.cc:4370`. Place `neb-datasets.bin` at `/hive/miners/custom/neb_tess_dual_v3/Cache/neb-datasets.bin`.
 
@@ -131,9 +137,15 @@ To eliminate single-block luck and hardware differences, both miners ran **simul
 
 ## Tiếng Việt
 
-### Điểm Khác Biệt & Cập Nhật Chính (`v4.8.0`)
+### Điểm Khác Biệt & Cập Nhật Chính (`v4.9.0`)
 
-1. **Tăng tốc Stage-1 & Mở khóa VRAM 8 GB (`v4.8.0`):**
+1. **Tích Hợp External `suprminer` & Tự Hiệu Chỉnh 3-Bucket (`v4.9.0`):**
+   - **Ủy thác đào NEB PPS cho backend ngoài (`--ext-neb-cmd`, `--ext-neb-api-port`, `--ext-neb-scale`):** Cho phép `PQminer` điều phối `suprminer` (hoặc miner hỗ trợ `neb-pool/1`) ở các phiên NEB PPS, kết hợp tự hiệu chỉnh hashrate thực tế theo 3 vùng `M0` (`EffCalib`, lưu tại `smart_dual_calib.json`), ngưỡng vào block nhẹ động (`EnterLightEdge = 1.08`), dọn tiến trình con bằng Windows JobObject và tự quay về engine CUDA nội bộ nếu backend ngoài lỗi 3 lần liên tiếp.
+   - **Lưu ý quan trọng:** Repo và các gói phát hành **không đóng gói kèm binary mã nguồn đóng** (`suprminer`, `PeakMiner`). Người dùng tự tải bản chính chủ và truyền đường dẫn qua `-ExtNebMiner` trong `scripts\smart_dual_win.ps1`.
+2. **Cầu Nối SOLO Cục Bộ NEB `v1.2.0` Late-Block (`scripts/neb_solo_bridge.py` + `patches/neb_node_late_ahead.patch`):**
+   - Hỗ trợ đầy đủ luật Late-Block kích hoạt từ block **`41940`** (mỗi `120s` trễ sau mốc `900s` giảm độ khó `2x`, tối đa `32x`), tự ưu tiên nhiều cổng SOLO theo `late_shift` cao nhất (`--late-solo-pool tcp://127.0.0.1:19596` phí `0%` + failover `tls://solo-neb.2miners.com:19595`).
+   - Áp `patches/neb_node_late_ahead.patch` vào mã nguồn `SilasEigen/neb` để build `neb-node` hỗ trợ `NEB_LATE_AHEAD_SECS=115`, sau đó chạy `python scripts/neb_solo_bridge.py --work-port 18333 --listen-port 19596 --market-json smart_dual_market.json`.
+3. **Tăng tốc Stage-1 & Mở khóa VRAM 8 GB (`v4.8.0` / `v4.8.1`):**
    - **RTX 5070 Ti (`sm_120`):** `light_lut23` (`M0=4116, M1=996`) đạt **`915.97 MH/s`** TB 2 lần chạy (đỉnh **`936.39 MH/s`**) so với `790.62 MH/s` bản `v4.7.1` (**`+15.85%`**); `heavy_hybrid43` (`M0=5352, M1=1346`) tăng từ `257.19` lên **`292.89 MH/s`** (**`+13.9%`**).
    - **RTX 5060 Ti 8 GB:** `light_lut23` tăng từ `375.30` lên **`415.68 MH/s`** (**`+10.76%`**).
    - **Mở khóa `R1 = 996` cho card 8 GB (`RTX 5060 Ti / 2080 / 4060 Ti`):** Giảm VRAM reserve xuống `256 MiB` và cấp phát `d_pair` vừa khít `M + 128` trên GPU `<= 9 GiB`, nâng tỷ lệ giữ mẫu `keep` trên block nhẹ từ `7.079% -> 7.346%` (`+3.77%`).
@@ -188,9 +200,9 @@ Hoặc dùng qua updater:
   curl -fsSL https://raw.githubusercontent.com/nhatanh6900/PQminer/main/scripts/auto_update.sh -o auto_update.sh
   chmod +x auto_update.sh && ./auto_update.sh --apply --require-gpg
   ```
-- **HiveOS Custom Miner (`neb_tess_dual_v3`, bản `4.8.0`):**
+- **HiveOS Custom Miner (`neb_tess_dual_v3`, bản `4.9.0`):**
   ```text
-  https://github.com/nhatanh6900/PQminer/releases/download/v4.8.1/PQminer-Release-v4.8.1-HiveOS.tar.gz
+  https://github.com/nhatanh6900/PQminer/releases/download/v4.9.0/PQminer-Release-v4.9.0-HiveOS.tar.gz
   ```
 
 ### Kết Quả A/B Thực Chiến 3 Giờ Song Song (`PQminer` vs `suprminer v1.9.83`)

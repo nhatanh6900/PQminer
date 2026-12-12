@@ -1,0 +1,72 @@
+diff --git a/node/crates/neb-work/src/template.rs b/node/crates/neb-work/src/template.rs
+index de95fe5..cdf980a 100644
+--- a/node/crates/neb-work/src/template.rs
++++ b/node/crates/neb-work/src/template.rs
+@@ -203,6 +203,23 @@ fn build_block(
+     Ok(Block { header, txs: all, shares: shares.to_vec() })
+ }
+ 
++fn late_ahead_secs_env() -> u32 {
++    std::env::var("NEB_LATE_AHEAD_SECS")
++        .ok()
++        .and_then(|v| v.trim().parse::<u32>().ok())
++        .unwrap_or(0)
++        .min(115)
++}
++
++fn effective_late_now(state: &ChainState, now: u32, ahead: u32) -> u32 {
++    let clamped = ahead.min(115);
++    if clamped > 0 && state.late_shift(now.saturating_add(clamped)) > state.late_shift(now) {
++        now.saturating_add(clamped)
++    } else {
++        now
++    }
++}
++
+ impl Work {
+     /// An empty service with job id 1 next and the default extranonce size.
+     pub fn new() -> Work {
+@@ -322,12 +339,14 @@ impl Work {
+         // ahead of the clock. A job on the same tip as the newest one starts one second
+         // after it, so it gives new nonces even when the clock has not moved past
+         // that time; at most 60 s ahead of the clock (the future limit is 120 s).
++        let ahead = late_ahead_secs_env();
++        let eff_now = effective_late_now(state, now, ahead);
+         let after_newest = self
+             .jobs
+             .last_key_value()
+             .filter(|(_, t)| t.job.parent == state.tip_id())
+             .map_or(0, |(_, t)| t.job.time_start.saturating_add(1).min(now.saturating_add(60)));
+-        let starting_time = now.max(state.median_time().saturating_add(1)).max(after_newest);
++        let starting_time = eff_now.max(state.median_time().saturating_add(1)).max(after_newest);
+         // A late block meets an easier target (spec/node.md section 6.2). The target of the job is that of its
+         // first time, and its window ends before the target changes: every time of the job has that target.
+         let target = proof_target(bits, state.late_shift(starting_time)).map_err(|e| e.to_string())?;
+@@ -435,3 +454,27 @@ impl Work {
+         build_block(&template.job, &template.txs, &template.shares, extranonce, time, nonce)
+     }
+ }
++
++#[cfg(test)]
++mod late_ahead_tests {
++    use super::*;
++    use neb_chain::demo;
++
++    #[test]
++    fn late_ahead_115_unlocks_shift_early_without_exceeding_consensus() {
++        let t0 = 1_800_000_000u32;
++        let mut params = demo::easy_params(t0, demo::PROJECT_LOCK);
++        params.late_from = Some(1);
++        let state = ChainState::from_genesis(params, demo::easy_genesis(t0)).expect("genesis");
++
++        // Normal block (< 785s): stays at `now`
++        assert_eq!(effective_late_now(&state, t0 + 60, 115), t0 + 60);
++        assert_eq!(effective_late_now(&state, t0 + 784, 115), t0 + 784);
++        // At 785s: 785 + 115 == 900s -> jumps to +115s, unlocking shift=1 two minutes early
++        let unlocked = effective_late_now(&state, t0 + 785, 115);
++        assert_eq!(unlocked, t0 + 900);
++        assert_eq!(state.late_shift(unlocked), 1);
++        // Clamped strictly <= +115s even if caller passes larger value
++        assert_eq!(effective_late_now(&state, t0 + 785, 300), t0 + 900);
++    }
++}

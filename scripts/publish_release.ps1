@@ -140,7 +140,7 @@ install -m 0755 "$ARG_TESS_BIN"  "$PKG/bin/neb-tess-miner"
 "$PKG/bin/neb-combined-miner" --version >/dev/null
 "$PKG/bin/pqminer-v3-hop" --self-test >/dev/null
 
-for sf in profit_guard_v110.py test_profit_guard_v110.py auto_update.sh start-dual-v3.sh; do
+for sf in profit_guard_v110.py test_profit_guard_v110.py auto_update.sh start-dual-v3.sh neb_solo_bridge.py; do
   if [ -f "${ARG_WSL_REPO}/scripts/${sf}" ]; then
     python3 -c '
 import sys
@@ -162,6 +162,15 @@ open(sys.argv[2], "wb").write(b)
   fi
 done
 
+if [ -f "${ARG_WSL_REPO}/patches/neb_node_late_ahead.patch" ]; then
+  mkdir -p "$PKG/patches"
+  python3 -c '
+import sys
+b = open(sys.argv[1], "rb").read().replace(b"\r\n", b"\n")
+open(sys.argv[2], "wb").write(b)
+' "${ARG_WSL_REPO}/patches/neb_node_late_ahead.patch" "$PKG/patches/neb_node_late_ahead.patch"
+fi
+
 python3 - "$PKG/release_manifest.json" "$ARG_TAG" "$ARG_TITLE" "$ARG_CODE_COMMIT" "$ARG_PUBLISHED_AT" "$ARG_BENCH_JSON" <<'PY'
 import json, sys
 bench = {}
@@ -182,9 +191,19 @@ m = {
 json.dump(m, open(sys.argv[1], "w"), indent=2)
 PY
 
-(cd "$PKG" && sha256sum bin/* scripts/* hiveos/* release_manifest.json > SHA256SUMS.txt)
+(cd "$PKG" && {
+  if [ -d patches ]; then
+    sha256sum bin/* scripts/* hiveos/* patches/* release_manifest.json > SHA256SUMS.txt
+  else
+    sha256sum bin/* scripts/* hiveos/* release_manifest.json > SHA256SUMS.txt
+  fi
+})
 mkdir -p "${ARG_WSL_STAGE}"
-tar -C "$PKG" -czf "${ARG_WSL_STAGE}/${ARG_LINUX_ASSET}" bin scripts hiveos release_manifest.json SHA256SUMS.txt
+TAR_DIRS=(bin scripts hiveos release_manifest.json SHA256SUMS.txt)
+if [ -d "$PKG/patches" ]; then
+  TAR_DIRS+=(patches)
+fi
+tar -C "$PKG" -czf "${ARG_WSL_STAGE}/${ARG_LINUX_ASSET}" "${TAR_DIRS[@]}"
 cp -f "$PKG/release_manifest.json" "${ARG_WSL_STAGE}/release_manifest.json"
 
 # Build HiveOS custom miner package (top-level neb_tess_dual_v3/)
@@ -217,9 +236,14 @@ rm -rf "$PKG" "$HIVE_PKG"
         Copy-Item $WinNebBin (Join-Path $winPkgDir "bin\neb-combined-miner.exe") -Force
         Copy-Item $WinTessBin (Join-Path $winPkgDir "bin\neb-tess-miner.exe") -Force
         Copy-Item $manifestPath (Join-Path $winPkgDir "release_manifest.json") -Force
-        foreach ($ws in @("profit_guard_v110.py", "test_profit_guard_v110.py", "auto_update.ps1", "smart_dual_win.ps1", "start-combined-v110.bat", "start-dual-v3.bat")) {
+        foreach ($ws in @("profit_guard_v110.py", "test_profit_guard_v110.py", "auto_update.ps1", "smart_dual_win.ps1", "start-combined-v110.bat", "start-dual-v3.bat", "neb_solo_bridge.py")) {
             $sp = Join-Path $RepoRoot ("scripts\" + $ws)
             if (Test-Path $sp) { Copy-Item $sp (Join-Path $winPkgDir ("scripts\" + $ws)) -Force }
+        }
+        $patchSrc = Join-Path $RepoRoot "patches\neb_node_late_ahead.patch"
+        if (Test-Path $patchSrc) {
+            New-Item -ItemType Directory -Path (Join-Path $winPkgDir "patches") -Force | Out-Null
+            Copy-Item $patchSrc (Join-Path $winPkgDir "patches\neb_node_late_ahead.patch") -Force
         }
         Push-Location $winPkgDir
         try {
