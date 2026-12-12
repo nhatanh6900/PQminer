@@ -171,6 +171,18 @@ open(sys.argv[2], "wb").write(b)
 ' "${ARG_WSL_REPO}/patches/neb_node_late_ahead.patch" "$PKG/patches/neb_node_late_ahead.patch"
 fi
 
+if [ -d "${ARG_WSL_REPO}/configs" ]; then
+  mkdir -p "$PKG/configs"
+  for cf in "${ARG_WSL_REPO}/configs/"*.json; do
+    [ -f "$cf" ] || continue
+    python3 -c '
+import sys
+b = open(sys.argv[1], "rb").read().replace(b"\r\n", b"\n")
+open(sys.argv[2], "wb").write(b)
+' "$cf" "$PKG/configs/$(basename "$cf")"
+  done
+fi
+
 python3 - "$PKG/release_manifest.json" "$ARG_TAG" "$ARG_TITLE" "$ARG_CODE_COMMIT" "$ARG_PUBLISHED_AT" "$ARG_BENCH_JSON" <<'PY'
 import json, sys
 bench = {}
@@ -191,18 +203,24 @@ m = {
 json.dump(m, open(sys.argv[1], "w"), indent=2)
 PY
 
-(cd "$PKG" && {
-  if [ -d patches ]; then
-    sha256sum bin/* scripts/* hiveos/* patches/* release_manifest.json > SHA256SUMS.txt
-  else
-    sha256sum bin/* scripts/* hiveos/* release_manifest.json > SHA256SUMS.txt
-  fi
-})
-mkdir -p "${ARG_WSL_STAGE}"
 TAR_DIRS=(bin scripts hiveos release_manifest.json SHA256SUMS.txt)
 if [ -d "$PKG/patches" ]; then
   TAR_DIRS+=(patches)
 fi
+if [ -d "$PKG/configs" ]; then
+  TAR_DIRS+=(configs)
+fi
+(cd "$PKG" && {
+  SUM_ARGS=(bin/* scripts/* hiveos/*)
+  if [ -d patches ]; then
+    SUM_ARGS+=(patches/*)
+  fi
+  if [ -d configs ]; then
+    SUM_ARGS+=(configs/*)
+  fi
+  sha256sum "${SUM_ARGS[@]}" release_manifest.json > SHA256SUMS.txt
+})
+mkdir -p "${ARG_WSL_STAGE}"
 tar -C "$PKG" -czf "${ARG_WSL_STAGE}/${ARG_LINUX_ASSET}" "${TAR_DIRS[@]}"
 cp -f "$PKG/release_manifest.json" "${ARG_WSL_STAGE}/release_manifest.json"
 
@@ -244,6 +262,14 @@ rm -rf "$PKG" "$HIVE_PKG"
         if (Test-Path $patchSrc) {
             New-Item -ItemType Directory -Path (Join-Path $winPkgDir "patches") -Force | Out-Null
             Copy-Item $patchSrc (Join-Path $winPkgDir "patches\neb_node_late_ahead.patch") -Force
+        }
+        $cfgDirSrc = Join-Path $RepoRoot "configs"
+        if (Test-Path $cfgDirSrc) {
+            $cfgDst = Join-Path $winPkgDir "configs"
+            New-Item -ItemType Directory -Path $cfgDst -Force | Out-Null
+            Get-ChildItem $cfgDirSrc -Filter "*.json" -File | ForEach-Object {
+                Copy-Item $_.FullName (Join-Path $cfgDst $_.Name) -Force
+            }
         }
         Push-Location $winPkgDir
         try {

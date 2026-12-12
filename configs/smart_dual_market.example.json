@@ -1,0 +1,23 @@
+{
+  "enabled": true,
+  "prl_usd_day": 2.842792,
+  "neb_usd": 0.332314,
+  "neb_reward": 19,
+  "neb_fee": 0.03,
+  "enter_edge": 1.15,
+  "enter_edge_light": 1.08,
+  "light_m0_max": 4600,
+  "exit_edge": 1.0,
+  "ext_neb_scale": 1.22,
+  "late_solo_fee": 0.015,
+  "late_enter_edge": 1.15,
+  "late_from": 41940,
+  "newest11_ts": 0,
+  "tip_height": 0,
+  "pps_vs_theo": 1.0,
+  "prl_th": 193.249,
+  "prl_usd": 1.62,
+  "prl_dev_fee": 0.02,
+  "neb_price_age_s": 0,
+  "updated_at": 0
+}
