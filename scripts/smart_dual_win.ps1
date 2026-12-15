@@ -1,6 +1,6 @@
 param(
     [string]$BaseDir = $PSScriptRoot,
-    [int]$GpuId = 0,
+    [ValidateRange(0, 1023)][int]$GpuId = 0,
     [int]$ApiPort = -1,
     [string]$ApiKey = "",
     [string]$PearlMiner = "",
@@ -15,14 +15,14 @@ param(
     [double]$LateEnterEdge = 1.15,
     [int]$LateFromHeight = 41940,
     [string]$ExtNebMiner = "",
-    [int]$ExtNebApiPort = 4068,
+    [int]$ExtNebApiPort = (4068 + $GpuId),
     [double]$ExtNebScale = 1.22,
     [double]$EnterEdgeLight = 1.08,
     [int]$LightM0Max = 4600,
     [string]$LocalSoloBridgePool = "",
     [string]$LocalNebNodeExe = "",
     [string]$LocalNebNodeMinerLock = "",
-    [int]$LocalNebWorkPort = 18333,
+    [int]$LocalNebWorkPort = (18333 + 2 * $GpuId),
     [string]$LocalSoloBridgeScript = "",
     [string]$Strategy = "auto",
     [double]$FallbackPearlTh = 180.5,
@@ -36,6 +36,7 @@ param(
     [switch]$InstallWatchdog,
     [switch]$UninstallWatchdog,
     [string]$TaskName = "",
+    [switch]$CheckConfig,
     [switch]$RunOnce
 )
 
@@ -45,18 +46,20 @@ $ErrorActionPreference = "Stop"
 if ([string]::IsNullOrWhiteSpace($BaseDir)) {
     $BaseDir = (Get-Location).Path
 }
+$GpuSuffix = if ($GpuId -eq 0) { "" } else { "_gpu$GpuId" }
+$ConfigName = "smart_dual_config" + $GpuSuffix + ".json"
 if ((Split-Path -Leaf $BaseDir) -eq "scripts") {
     $ParentDir = Split-Path -Parent $BaseDir
     if ((Test-Path (Join-Path $ParentDir "build\neb-combined-miner.exe")) -or
         (Test-Path (Join-Path $ParentDir "bin\neb-combined-miner.exe")) -or
         (Test-Path (Join-Path $ParentDir "neb-combined-miner.exe")) -or
-        (Test-Path (Join-Path $ParentDir "smart_dual_config.json"))) {
+        (Test-Path (Join-Path $ParentDir $ConfigName))) {
         $BaseDir = $ParentDir
     }
 }
 
 $ScriptSelf = $PSCommandPath
-$ConfigJson = Join-Path $BaseDir "smart_dual_config.json"
+$ConfigJson = Join-Path $BaseDir $ConfigName
 
 # Load existing config BEFORE -InstallWatchdog / -UninstallWatchdog so CLI flags only override bound params,
 # and fail closed on corrupt JSON instead of silently falling back.
@@ -70,7 +73,9 @@ if (Test-Path $ConfigJson) {
     if ($null -eq $cfg) {
         throw "Empty or invalid config JSON at $ConfigJson"
     }
-    if ($cfg.PSObject.Properties["GpuId"] -and -not $PSBoundParameters.ContainsKey("GpuId")) { $GpuId = [int]$cfg.GpuId }
+    if ($cfg.PSObject.Properties["GpuId"] -and [int]$cfg.GpuId -ne $GpuId) {
+        throw "GPU mismatch in $ConfigJson. Move the old file to the correct GPU-specific path before continuing."
+    }
     if ($cfg.PSObject.Properties["ApiPort"] -and -not $PSBoundParameters.ContainsKey("ApiPort")) { $ApiPort = [int]$cfg.ApiPort }
     if ($cfg.PSObject.Properties["ApiKey"] -and -not $PSBoundParameters.ContainsKey("ApiKey")) { $ApiKey = [string]$cfg.ApiKey }
     if ($cfg.PSObject.Properties["PearlWallet"] -and -not $PSBoundParameters.ContainsKey("PearlWallet")) { $PearlWallet = [string]$cfg.PearlWallet }
@@ -109,12 +114,30 @@ if ([string]::IsNullOrWhiteSpace($TaskName)) {
     $TaskName = if ($GpuId -eq 0) { "PQminerSmartDualWin" } else { "PQminerSmartDualWin_GPU$GpuId" }
 }
 
-$GpuSuffix = if ($GpuId -eq 0) { "" } else { "_gpu$GpuId" }
 $VbsLauncher = Join-Path $BaseDir ("smart_dual_hidden" + $GpuSuffix + ".vbs")
 $WatchdogLog = Join-Path $BaseDir ("smart_dual_watchdog" + $GpuSuffix + ".log")
 $PeakLog = Join-Path $BaseDir ("peak_live" + $GpuSuffix + ".log")
 $NebLog = Join-Path $BaseDir ("neb_smart_live" + $GpuSuffix + ".log")
 $MarketJson = Join-Path $BaseDir ("smart_dual_market" + $GpuSuffix + ".json")
+
+$NodeData = Join-Path $BaseDir ("neb_node_data" + $GpuSuffix)
+$BridgePort = 19596 + $GpuId
+if ($LocalSoloBridgePool -match ':(\d+)$') { $BridgePort = [int]$matches[1] }
+
+if ($CheckConfig) {
+    # Resolve settings without starting miners, writing files or exposing secrets.
+    return [pscustomobject]@{
+        GpuId = $GpuId
+        ConfigPath = $ConfigJson
+        MarketPath = $MarketJson
+        TaskName = $TaskName
+        ApiPort = $ApiPort
+        ExtNebApiPort = $ExtNebApiPort
+        WorkPort = $LocalNebWorkPort
+        BridgePort = $BridgePort
+        HasWallets = [bool]($PearlWallet -and $NebWallet)
+    }
+}
 
 function Write-WLog {
     param([string]$Msg)
@@ -140,32 +163,24 @@ function Stop-MatchingMinerProcesses {
     param([switch]$IncludeWatchdog)
     $procs = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue
     if (-not $procs) { return }
-    $escBase = [regex]::Escape($BaseDir)
-    $escMkt = [regex]::Escape($MarketJson)
     foreach ($pr in $procs) {
         if ([int]$pr.ProcessId -eq $PID) { continue }
         $nm = ([string]$pr.Name).ToLowerInvariant()
         $cmd = [string]$pr.CommandLine
         $hit = $false
-        if ($IncludeWatchdog -and $nm -eq "powershell.exe" -and $cmd -match "smart_dual_win\.ps1") {
-            if ($GpuId -eq 0 -and ($cmd -match $escBase -or $cmd -notmatch "-GpuId\s+")) { $hit = $true }
-            elseif ($cmd -match "(?:^|\s)-GpuId\s+$GpuId(?:\s|$)" -and $cmd -match $escBase) { $hit = $true }
+        if ($IncludeWatchdog -and $nm -eq "powershell.exe" -and $cmd -match [regex]::Escape($ScriptSelf)) {
+            $id = if ($cmd -match '(?:^|\s)-GpuId\s+(\d+)(?:\s|$)') { [int]$matches[1] } else { 0 }
+            $hit = $id -eq $GpuId
         } elseif ($nm -eq "neb-combined-miner.exe") {
-            if ($cmd -match $escMkt -or ($cmd -match "--gpu\s+$GpuId(?:\s|$)" -and ($cmd -match $escBase -or $GpuId -eq 0))) {
-                $hit = $true
-            }
+            $hit = $cmd -match [regex]::Escape($MarketJson)
         } elseif ($nm -eq "peakminer.exe") {
-            if ($cmd -match "(?:^|\s)-a\s+$ApiPort(?:\s|$)" -or ($cmd -match "(?:^|\s)-d\s+$GpuId(?:\s|$)" -and ($cmd -match $escBase -or $GpuId -eq 0))) {
-                $hit = $true
-            }
+            $hit = $cmd -match [regex]::Escape($PeakLog)
         } elseif ($nm -eq "suprminer-neptune.exe") {
-            if ($cmd -match "(?:^|\s)-b\s+$ExtNebApiPort(?:\s|$)" -or $cmd -match $escBase) {
-                $hit = $true
-            }
-        } elseif ($nm -eq "neb-node.exe" -and $cmd -match $escBase) {
-            $hit = $true
-        } elseif ($nm -match "^python" -and $cmd -match "neb_solo_bridge\.py" -and $cmd -match $escBase) {
-            $hit = $true
+            $hit = $cmd -match "(?:^|\s)-b\s+$ExtNebApiPort(?:\s|$)" -and $cmd -match "(?:^|\s)-d\s+$GpuId(?:\s|$)"
+        } elseif ($nm -eq "neb-node.exe") {
+            $hit = $cmd -match ([regex]::Escape($NodeData) + '(?="|\s|$)')
+        } elseif ($nm -match "^python" -and $cmd -match "neb_solo_bridge\.py") {
+            $hit = $cmd -match [regex]::Escape($MarketJson)
         }
         if ($hit) {
             Stop-Process -Id ([int]$pr.ProcessId) -Force -ErrorAction SilentlyContinue
@@ -579,8 +594,7 @@ function Ensure-PeakMiner {
     param([ref]$ProcRef)
     if ($null -ne $ProcRef.Value -and -not $ProcRef.Value.HasExited) { return }
     Get-CimInstance Win32_Process -Filter "Name='peakminer.exe'" -ErrorAction SilentlyContinue | ForEach-Object {
-        if ([string]$_.CommandLine -match "(?:^|\s)-a\s+$ApiPort(?:\s|$)" -or
-            ([string]$_.CommandLine -match "(?:^|\s)-d\s+$GpuId(?:\s|$)" -and [string]$_.CommandLine -match [regex]::Escape($PeakLog))) {
+        if ([string]$_.CommandLine -match [regex]::Escape($PeakLog)) {
             Stop-Process -Id ([int]$_.ProcessId) -Force -ErrorAction SilentlyContinue
         }
     }
@@ -634,17 +648,17 @@ function Ensure-LocalNebNode {
     $nodePath = Resolve-RelPath $LocalNebNodeExe
     if (-not (Test-Path $nodePath)) { return }
     if ($null -ne $ProcRef.Value -and -not $ProcRef.Value.HasExited) { return }
-    $escNode = [regex]::Escape($BaseDir)
+    $escNode = [regex]::Escape($NodeData) + '(?="|\s|$)'
     Get-CimInstance Win32_Process -Filter "Name='neb-node.exe'" -ErrorAction SilentlyContinue | ForEach-Object {
-        if ([string]$_.CommandLine -match $escNode -or [string]$_.CommandLine -match "--work-port\s+$LocalNebWorkPort") {
+        if ([string]$_.CommandLine -match $escNode) {
             Stop-Process -Id ([int]$_.ProcessId) -Force -ErrorAction SilentlyContinue
         }
     }
     Start-Sleep -Milliseconds 200
-    $dataDir = Join-Path $BaseDir "neb_node_data"
+    $dataDir = $NodeData
     $rpcPort = $LocalNebWorkPort + 1
-    $nodeOut = Join-Path $BaseDir "neb_node.log"
-    $nodeErr = Join-Path $BaseDir "neb_node.log.err"
+    $nodeOut = Join-Path $BaseDir ("neb_node" + $GpuSuffix + ".log")
+    $nodeErr = Join-Path $BaseDir ("neb_node" + $GpuSuffix + ".log.err")
     $nArgs = Join-WinArgs @("--run", "--dataset", $DatasetPath, "--datadir", $dataDir, "--work-port", "$LocalNebWorkPort", "--rpc-port", "$rpcPort", "--miner-lock", $LocalNebNodeMinerLock)
     $prevEnv = $env:NEB_LATE_AHEAD_SECS
     try {
@@ -666,14 +680,13 @@ function Ensure-LocalSoloBridge {
     $pyCmd = Get-Command "python.exe" -ErrorAction SilentlyContinue
     if (-not $pyCmd) { $pyCmd = Get-Command "python" -ErrorAction SilentlyContinue }
     if (-not $pyCmd) { return }
-    Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match "^python" -and $_.CommandLine -match "neb_solo_bridge\.py" } | ForEach-Object {
+    Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match "^python" -and $_.CommandLine -match "neb_solo_bridge\.py" -and $_.CommandLine -match [regex]::Escape($MarketJson) } | ForEach-Object {
         Stop-Process -Id ([int]$_.ProcessId) -Force -ErrorAction SilentlyContinue
     }
     Start-Sleep -Milliseconds 200
-    $listenPort = 19596
-    if ($LocalSoloBridgePool -match ':(\d+)$') { $listenPort = [int]$matches[1] }
-    $brOut = Join-Path $BaseDir "neb_solo_bridge.log"
-    $brErr = Join-Path $BaseDir "neb_solo_bridge.log.err"
+    $listenPort = $BridgePort
+    $brOut = Join-Path $BaseDir ("neb_solo_bridge" + $GpuSuffix + ".log")
+    $brErr = Join-Path $BaseDir ("neb_solo_bridge" + $GpuSuffix + ".log.err")
     $bArgs = Join-WinArgs @($brPath, "--work-port", "$LocalNebWorkPort", "--listen-port", "$listenPort", "--market-json", $MarketJson)
     $p = Start-Process -FilePath $pyCmd.Source -ArgumentList $bArgs -WorkingDirectory $BaseDir -WindowStyle Hidden -RedirectStandardOutput $brOut -RedirectStandardError $brErr -PassThru
     $ProcRef.Value = $p
@@ -684,13 +697,13 @@ function Ensure-NebMiner {
     param([ref]$ProcRef)
     if ($null -ne $ProcRef.Value -and -not $ProcRef.Value.HasExited) { return }
     Get-CimInstance Win32_Process -Filter "Name='neb-combined-miner.exe'" -ErrorAction SilentlyContinue | ForEach-Object {
-        if ([string]$_.CommandLine -match [regex]::Escape($MarketJson) -or
-            ([string]$_.CommandLine -match "--gpu\s+$GpuId(?:\s|$)" -and [string]$_.CommandLine -match [regex]::Escape($BaseDir))) {
+        if ([string]$_.CommandLine -match [regex]::Escape($MarketJson)) {
             Stop-Process -Id ([int]$_.ProcessId) -Force -ErrorAction SilentlyContinue
         }
     }
     Get-CimInstance Win32_Process -Filter "Name='suprminer-neptune.exe'" -ErrorAction SilentlyContinue | ForEach-Object {
-        if ([string]$_.CommandLine -match "(?:^|\s)-b\s+$ExtNebApiPort(?:\s|$)") {
+        if ([string]$_.CommandLine -match "(?:^|\s)-b\s+$ExtNebApiPort(?:\s|$)" -and
+            [string]$_.CommandLine -match "(?:^|\s)-d\s+$GpuId(?:\s|$)") {
             Stop-Process -Id ([int]$_.ProcessId) -Force -ErrorAction SilentlyContinue
         }
     }

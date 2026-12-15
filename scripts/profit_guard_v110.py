@@ -51,6 +51,7 @@ PREFORK_STREAK_REQUIRED = 2
 # Post-30420 ASERT Dip-Sniper defaults
 DEFAULT_NEB_POLL_S = 5.0
 DEFAULT_MARKET_POLL_S = 60.0
+MAX_MARKET_AGE_S = 600.0  # Match the Windows watchdog.
 DEFAULT_ENTER_EDGE = 1.03   # Enter NEB when D < D_be / 1.03 (>= +3% net edge)
 DEFAULT_EXIT_EDGE = 0.98    # Exit NEB when D > D_be / 0.98 (<= -2% vs Pearl)
 DEFAULT_MIN_HOLD_S = 15.0
@@ -921,6 +922,11 @@ class TelemetryClient:
             return 0.0
         return max(0.0, now - self.all_neb_fail_since)
 
+    def _fresh_market(self, now: float) -> Optional[MarketSnapshot]:
+        if self.last_market and now - self.last_market.fetched_at <= MAX_MARKET_AGE_S:
+            return self.last_market
+        return None
+
     def poll_market(self, now: float, force: bool = False) -> Optional[MarketSnapshot]:
         """Fetch Pearl stats & P_PRL / P_NEB every 60s, caching safely on error."""
         if (
@@ -928,7 +934,7 @@ class TelemetryClient:
             and self.last_market is not None
             and (now - self.last_market_attempt) < self.cfg.market_poll_s
         ):
-            return self.last_market
+            return self._fresh_market(now)
 
         self.last_market_attempt = now
         try:
@@ -952,6 +958,7 @@ class TelemetryClient:
 
             neb_usd: Optional[float] = None
             src = "herominers"
+            price_time = now
             try:
                 hn = self.fetcher(HEROMINERS_NEB_STATS_URL, 8.0)
                 neb_usd = float(hn["charts"]["price"][-1][1])
@@ -961,13 +968,15 @@ class TelemetryClient:
                     neb_usd = float(cg["neural-engine-byte"]["usd"])
                     src = "coingecko"
                 except Exception:
-                    if self.last_market is not None and self.last_market.neb_usd > 0.0:
-                        neb_usd = self.last_market.neb_usd
+                    cached = self._fresh_market(now)
+                    if cached is not None:
+                        neb_usd = cached.neb_usd
+                        price_time = cached.fetched_at
                         src = "cached-neb-price"
                     else:
                         raise
 
-            if neb_usd is None or neb_usd <= 0.0 or prl_usd_day <= 0.0:
+            if not all(math.isfinite(x) and x > 0 for x in (neb_usd, prl_usd_day)):
                 raise ValueError(f"invalid market values prl_usd_day={prl_usd_day} neb_usd={neb_usd}")
 
             snap = MarketSnapshot(
@@ -977,16 +986,16 @@ class TelemetryClient:
                 prl_rew=prl_rew,
                 prl_bt=prl_bt,
                 prl_usd_day=prl_usd_day,
-                fetched_at=now,
+                fetched_at=price_time,
                 source=src,
             )
             self.last_market = snap
             return snap
         except Exception as exc:
             self.logger.log(
-                f"WARN market poll failed (using cached={self.last_market is not None}): {exc}"
+                f"WARN market poll failed (using cached={self._fresh_market(now) is not None}): {exc}"
             )
-            return self.last_market
+            return self._fresh_market(now)
 
 
 # ---------------------------------------------------------------------------
@@ -1004,6 +1013,7 @@ class ProfitGuardController:
         self.initialized: bool = False
 
         self.last_switch_ts: float = -1e18
+        self.market_available = False
         self.last_prefork_eval_ts: float = -1e18
         self.prefork_up_streak: int = 0
         self.prefork_down_streak: int = 0
@@ -1111,6 +1121,16 @@ class ProfitGuardController:
                 if self.mode == "PREFORK_DUAL":
                     # Immediately stop pre-fork neb-tess-miner and enter Pure Pearl
                     self.mode = "PURE"
+
+        # An expired price overrides the hold timer and warm standby in auto mode.
+        self.market_available = market_snap is not None
+        if not self.market_available and not self.cfg.force_mode:
+            if self.mode != "PURE":
+                self.last_switch_ts = now
+            self.mode = "PURE"
+            self.prefork_up_streak = self.prefork_down_streak = 0
+            return Decision(self.phase, "PURE", "market unavailable or stale -> fail-safe PURE",
+                            use_failover=self.use_failover, cutover_triggered=cutover_triggered)
 
         # 2. Pre-30420 Legacy Auto +5% / <+3% Logic
         if not self.fork_reached:
@@ -1643,9 +1663,9 @@ class ProcessManager:
             and hasattr(self.pearl_proc, "poll")
             and self.pearl_proc.poll() is None
         ):
-            fresh = find_peak_worker_pids(self.pearl_proc.pid, self.cfg.pearl_proc_name)
-            if fresh:
-                self.peak_workers |= fresh
+            self.peak_workers = find_peak_worker_pids(self.pearl_proc.pid, self.cfg.pearl_proc_name)
+        else:
+            self.peak_workers.clear()
         for w in list(self.peak_workers):
             try:
                 os.kill(w, signal.SIGCONT)
@@ -1705,8 +1725,6 @@ class ProcessManager:
             except Exception:
                 pass
             self.pearl_boot_fh = None
-        if os.name != "nt":
-            subprocess.run(["pkill", "-9", "-x", self.cfg.pearl_proc_name], check=False)
 
     def stop_neb(self) -> None:
         if self.cfg.dry_run:
@@ -1731,14 +1749,6 @@ class ProcessManager:
             except Exception:
                 pass
             self.neb_log_fh = None
-        if os.name != "nt":
-            if self.active_neb_kind == "PREFORK_DUAL":
-                subprocess.run(["pkill", "-9", "-x", "neb-tess-miner"], check=False)
-            elif self.active_neb_kind == "POSTFORK_NEB":
-                subprocess.run(["pkill", "-9", "-x", "neb-combined-miner"], check=False)
-            else:
-                subprocess.run(["pkill", "-9", "-x", "neb-tess-miner"], check=False)
-                subprocess.run(["pkill", "-9", "-x", "neb-combined-miner"], check=False)
         self.active_neb_kind = ""
         self.active_neb_pause_mode = prev_pause_mode
         self.active_neb_failover = False
@@ -1790,6 +1800,13 @@ class ProcessManager:
             self.peak_log_pos = os.path.getsize(self.cfg.peak_log)
         env = os.environ.copy()
         env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
+        if pause_mode == "worker":
+            if self.pearl_proc is None or self.pearl_proc.poll() is not None:
+                self.logger.log("WARN Pearl session unavailable, deferring NEB start")
+                return
+            # Pearl is launched with start_new_session=True. Both NEB engines
+            # must restrict worker discovery to this guard's Pearl session.
+            env["PQMINER_PEARL_SID"] = str(self.pearl_proc.pid)
         self.neb_log_fh = open(self.cfg.neb_log, "a", encoding="utf-8", buffering=1)
         self.neb_proc = subprocess.Popen(
             cmd,
@@ -2099,12 +2116,12 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> GuardConfig:
         help="Pause mode (default: worker for peakminer, api for pqminer-v3-hop)",
     )
     parser.add_argument("--pearl-proc-name", default=None)
-    parser.add_argument("--pearl-api-port", type=int, default=12001)
+    parser.add_argument("--pearl-api-port", type=int, default=None, help="Default: 12001 + GPU index")
     parser.add_argument("--pearl-api-key", default="")
     parser.add_argument(
         "--pearl-ctl-sock",
         default=None,
-        help="Unix socket path for pqminer-v3-hop (default: /tmp/pqminer-v3-hop.sock; 'none' disables)",
+        help="Unix socket path for pqminer-v3-hop (default: /tmp/pqminer-v3-hop[_gpuN].sock; 'none' disables)",
     )
     parser.add_argument(
         "--neb-keep-warm",
@@ -2145,10 +2162,10 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> GuardConfig:
     parser.add_argument("--combined-bin", default=DEFAULT_COMBINED_BIN)
     parser.add_argument("--dataset", default=DEFAULT_DATASET_PATH)
 
-    parser.add_argument("--log-path", default=DEFAULT_LOG_PATH)
-    parser.add_argument("--peak-log", default=DEFAULT_PEAK_LOG)
-    parser.add_argument("--peak-boot-log", default=DEFAULT_PEAK_BOOT_LOG)
-    parser.add_argument("--neb-log", default=DEFAULT_NEB_LOG)
+    parser.add_argument("--log-path", default=None)
+    parser.add_argument("--peak-log", default=None)
+    parser.add_argument("--peak-boot-log", default=None)
+    parser.add_argument("--neb-log", default=None)
 
     parser.add_argument("--force-mode", default="", help="Optional override: PURE | DUAL | NEB")
     parser.add_argument("--dry-run", action="store_true", help="Log actions without touching miners")
@@ -2157,6 +2174,13 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> GuardConfig:
     parser.add_argument("--max-ticks", type=int, default=0, help="Stop after N ticks (0 = run forever)")
 
     ns = parser.parse_args(argv)
+    if ns.gpu < 0:
+        parser.error("--gpu must be non-negative")
+
+    def gpu_path(path: str) -> str:
+        root, ext = os.path.splitext(path)
+        return f"{root}_gpu{ns.gpu}{ext}" if ns.gpu else path
+
     auto_detected_gpu = ""
     if ns.gpu_profile == "auto":
         profile_key, auto_detected_gpu = detect_gpu_profile_via_nvidia_smi(ns.gpu)
@@ -2184,7 +2208,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> GuardConfig:
     if ns.pearl_ctl_sock is not None:
         ctl_sock = "" if ns.pearl_ctl_sock.strip().lower() in ("none", "off", "disable") else ns.pearl_ctl_sock
     else:
-        ctl_sock = DEFAULT_PQHOP_CTL_SOCK if is_pqhop else ""
+        ctl_sock = gpu_path(DEFAULT_PQHOP_CTL_SOCK) if is_pqhop else ""
 
     default_dw = prof.pqhop_power_delta_w if is_pqhop else prof.power_delta_w
 
@@ -2253,7 +2277,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> GuardConfig:
         strategy=ns.strategy,
         pause_mode=pause_mode,
         pearl_proc_name=pearl_proc_name,
-        pearl_api_port=ns.pearl_api_port,
+        pearl_api_port=ns.pearl_api_port if ns.pearl_api_port is not None else 12001 + ns.gpu,
         pearl_api_key=pearl_api_key,
         pearl_ctl_sock=ctl_sock,
         neb_keep_warm=ns.neb_keep_warm,
@@ -2269,10 +2293,10 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> GuardConfig:
         prefork_bin=ns.prefork_bin,
         combined_bin=ns.combined_bin,
         dataset_path=ns.dataset,
-        log_path=ns.log_path,
-        peak_log=ns.peak_log,
-        peak_boot_log=ns.peak_boot_log,
-        neb_log=ns.neb_log,
+        log_path=ns.log_path or gpu_path(DEFAULT_LOG_PATH),
+        peak_log=ns.peak_log or gpu_path(DEFAULT_PEAK_LOG),
+        peak_boot_log=ns.peak_boot_log or gpu_path(DEFAULT_PEAK_BOOT_LOG),
+        neb_log=ns.neb_log or gpu_path(DEFAULT_NEB_LOG),
         force_mode=force_mode,
         dry_run=ns.dry_run,
         status_only=ns.status,
@@ -2289,6 +2313,7 @@ def should_keep_neb_warm(
     """Return True iff post-30420 ASERT-YIELD warm standby should remain active."""
     return (
         cfg.neb_keep_warm
+        and controller.market_available
         and controller.fork_reached
         and controller.mode == "PURE"
         and now >= controller.crash_cooldown_until
@@ -2342,6 +2367,8 @@ def run_guard(cfg: GuardConfig) -> int:
             if not cfg.dry_run and (procs.pearl_proc is None or procs.pearl_proc.poll() is not None):
                 rc = None if procs.pearl_proc is None else procs.pearl_proc.returncode
                 logger.log(f"WARN {cfg.pearl_proc_name} exited rc={rc}; restarting")
+                if procs.active_neb_pause_mode == "worker":
+                    procs.stop_neb()  # Rebind the NEB process to the new session.
                 procs.ensure_pearl_running()
 
             # 2. Check active NEB process crash & health

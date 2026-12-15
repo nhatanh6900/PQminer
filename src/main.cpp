@@ -410,102 +410,7 @@ static void on_sig(int) {
     g_stop.store(true);
 }
 
-struct ProcEntry {
-    pid_t pid = 0;
-    pid_t ppid = 0;
-    std::string comm;
-};
-
-static std::vector<ProcEntry> linux_read_procs() {
-    std::vector<ProcEntry> out;
-    DIR *dir = opendir("/proc");
-    if (!dir) return out;
-    struct dirent *de = nullptr;
-    while ((de = readdir(dir)) != nullptr) {
-        if (de->d_name[0] < '0' || de->d_name[0] > '9') continue;
-        pid_t pid = (pid_t)atoi(de->d_name);
-        if (pid <= 0) continue;
-        char path[64];
-        snprintf(path, sizeof(path), "/proc/%d/stat", (int)pid);
-        FILE *fp = fopen(path, "r");
-        if (!fp) continue;
-        char buf[512];
-        size_t nr = fread(buf, 1, sizeof(buf) - 1, fp);
-        fclose(fp);
-        buf[nr] = '\0';
-        char *lp = strchr(buf, '(');
-        char *rp = strrchr(buf, ')');
-        if (!lp || !rp || rp <= lp) continue;
-        ProcEntry e;
-        e.pid = pid;
-        e.comm.assign(lp + 1, (size_t)(rp - lp - 1));
-        char st_ch = 0;
-        int pp = 0;
-        if (sscanf(rp + 1, " %c %d", &st_ch, &pp) >= 2) {
-            e.ppid = (pid_t)pp;
-            out.push_back(std::move(e));
-        }
-    }
-    closedir(dir);
-    return out;
-}
-
-static std::vector<pid_t> linux_find_pearl_workers() {
-    auto procs = linux_read_procs();
-    std::vector<pid_t> targets;
-    pid_t self = getpid();
-    if (g_pearl_pid > 0) {
-        std::vector<pid_t> tree{g_pearl_pid};
-        bool added = true;
-        while (added) {
-            added = false;
-            for (const auto &p : procs) {
-                if (p.pid == self) continue;
-                if (std::find(tree.begin(), tree.end(), p.ppid) != tree.end() &&
-                    std::find(tree.begin(), tree.end(), p.pid) == tree.end()) {
-                    tree.push_back(p.pid);
-                    added = true;
-                }
-            }
-        }
-        // Prefer leaf child/worker matching g_pearl_proc_name; fall back to any matching descendant.
-        for (const auto &p : procs) {
-            if (p.pid == g_pearl_pid || p.pid == self) continue;
-            if (std::find(tree.begin(), tree.end(), p.pid) == tree.end()) continue;
-            if (p.comm != g_pearl_proc_name) continue;
-            bool has_child = false;
-            for (const auto &q : procs) {
-                if (q.ppid == p.pid) { has_child = true; break; }
-            }
-            if (!has_child) targets.push_back(p.pid);
-        }
-        if (targets.empty()) {
-            for (const auto &p : procs) {
-                if (p.pid != self && p.comm == g_pearl_proc_name &&
-                    std::find(tree.begin(), tree.end(), p.pid) != tree.end()) {
-                    targets.push_back(p.pid);
-                }
-            }
-        }
-    } else {
-        // External PeakMiner supervisor+worker: pick matching processes whose parent also matches.
-        for (const auto &p : procs) {
-            if (p.pid == self || p.comm != g_pearl_proc_name) continue;
-            for (const auto &par : procs) {
-                if (par.pid == p.ppid && par.comm == g_pearl_proc_name) {
-                    targets.push_back(p.pid);
-                    break;
-                }
-            }
-        }
-        if (targets.empty()) {
-            for (const auto &p : procs) {
-                if (p.pid != self && p.comm == g_pearl_proc_name) targets.push_back(p.pid);
-            }
-        }
-    }
-    return targets;
-}
+#include "pearl_workers_linux.h"
 
 static void pearl_pause() {
     PauseMode pm = effective_pause_mode();
@@ -521,10 +426,11 @@ static void pearl_pause() {
     if (pm == PauseMode::WORKER) {
         std::lock_guard<std::mutex> lk(g_worker_mtx);
         if (g_pearl_paused.exchange(true)) return;
-        g_paused_worker_pids = linux_find_pearl_workers();
+        const auto scope = PearlScope::for_child(g_pearl_pid);
+        g_paused_worker_pids = scope.workers(g_pearl_proc_name);
         size_t ok = 0;
         for (pid_t w : g_paused_worker_pids) {
-            if (kill(w, SIGSTOP) == 0) ++ok;
+            if (scope.owns(w) && kill(w, SIGSTOP) == 0) ++ok;
         }
         static size_t last_w = 0;
         if (ok != last_w) {
@@ -552,8 +458,9 @@ static void pearl_resume() {
     if (pm == PauseMode::WORKER) {
         std::lock_guard<std::mutex> lk(g_worker_mtx);
         if (!g_pearl_paused.exchange(false)) return;
+        const auto scope = PearlScope::for_child(g_pearl_pid);
         for (pid_t w : g_paused_worker_pids) {
-            kill(w, SIGCONT);
+            if (scope.owns(w)) kill(w, SIGCONT);
         }
         g_paused_worker_pids.clear();
         return;
@@ -1694,6 +1601,11 @@ int main(int argc, char **argv) {
     SetConsoleCtrlHandler(on_win_ctrl, TRUE);
     void *ssl_ctx = nullptr;
 #else
+    if (effective_pause_mode() == PauseMode::WORKER && pearl_cmd.empty() &&
+        !PearlScope::for_child(-1).valid()) {
+        fprintf(stderr, "Worker pause requires --pearl-cmd or PQMINER_PEARL_SID from the guard.\n");
+        return 1;
+    }
     signal(SIGINT, on_sig);
     signal(SIGTERM, on_sig);
     signal(SIGPIPE, SIG_IGN);

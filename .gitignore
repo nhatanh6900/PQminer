@@ -23,3 +23,11 @@ live_models.json
 __pycache__/
 *.pyc
 pqminer-v3-hop/build/
+
+# Local watchdog settings may contain API keys and wallet addresses
+smart_dual_config.json
+smart_dual_config_gpu*.json
+/smart_dual_market*.json
+/smart_dual_calib*.json
+smart_dual_switches*.csv
+smart_dual_hidden*.vbs

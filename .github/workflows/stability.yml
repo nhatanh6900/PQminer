@@ -1,0 +1,31 @@
+name: Offline stability tests
+on:
+  push:
+    branches: [main, fix/v4.9.2-stability]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 6
+    steps:
+      - name: Check out the exact SHA-256 commit
+        shell: bash
+        run: |
+          git init --object-format=sha256
+          git fetch --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+      - name: Test watchdog configuration without launching processes
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./tests/test_watchdog_config.ps1
+      - name: Run guard, bridge and worker tests and compile Linux host code
+        if: runner.os == 'Linux'
+        run: make test-cpu build/main.o build/main_combined.o

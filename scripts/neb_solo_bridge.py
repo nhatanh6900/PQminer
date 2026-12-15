@@ -414,6 +414,25 @@ class SoloBridge:
                     c.send_lines(lines)
         return True
 
+    def end_session(self) -> None:
+        # MSG_RESULT carries no request ID. A FIFO is valid for one socket only.
+        # Job lookup and enqueue take this same lock, so no old job can slip
+        # into the next session while we invalidate this one.
+        with self.lock:
+            self.node_sock = None
+            self.latest_job = None
+            self.job_map.clear()
+            self.models.clear()
+            unsent, self.submit_q = self.submit_q, queue.Queue()
+        for requests, reason in ((self.pending_results, "node disconnected, outcome unknown"),
+                                 (unsent, "node disconnected before submission")):
+            while True:
+                try:
+                    cli, rid, *_ = requests.get_nowait()
+                except queue.Empty:
+                    break
+                cli.send_lines([json.dumps({"id": rid, "result": False, "error": [1, reason]})])
+
     def node_loop(self) -> None:
         buf = bytearray()
         while not self.stop_ev.is_set():
@@ -429,11 +448,9 @@ class SoloBridge:
                 while not self.stop_ev.is_set():
                     while not self.submit_q.empty():
                         cli, rpc_id, n_jid, full_ex, ntime, nonce = self.submit_q.get_nowait()
-                        try:
-                            sock.sendall(encode_submit(n_jid, full_ex, ntime, nonce))
-                            self.pending_results.put((cli, rpc_id, n_jid, nonce))
-                        except Exception as e:
-                            cli.send_lines([json.dumps({"id": rpc_id, "result": False, "error": [1, str(e)]})])
+                        # A failed write can be partial. Retire the whole session.
+                        self.pending_results.put((cli, rpc_id, n_jid, nonce))
+                        sock.sendall(encode_submit(n_jid, full_ex, ntime, nonce))
                     try:
                         chunk = sock.recv(65536)
                         if not chunk:
@@ -477,16 +494,15 @@ class SoloBridge:
                                 cli.send_lines([json.dumps({"id": rpc_id, "result": acc, "error": err})])
             except Exception as e:
                 print(f"[BRIDGE] neb-node work connection error: {e} -> retry in 3s", flush=True)
-                time.sleep(3.0)
             finally:
-                with self.lock:
-                    if self.node_sock is sock:
-                        self.node_sock = None
+                self.end_session()
                 if sock is not None:
                     try:
                         sock.close()
                     except Exception:
                         pass
+
+            self.stop_ev.wait(3.0)
 
     def serve(self) -> None:
         t = threading.Thread(target=self.node_loop, daemon=True)
@@ -613,11 +629,11 @@ class ClientConn:
                         nonce = int(params[4], 16) if isinstance(params[4], str) else int(params[4])
                         with self.bridge.lock:
                             j = self.bridge.job_map.get(jid_str)
+                            if j is not None:
+                                full_ex = (self.ex1_bytes + bytes.fromhex(ex2_hex))[: j.extranonce_size]
+                                self.bridge.submit_q.put((self, rid, j.job_id, full_ex, ntime, nonce))
                         if j is None:
                             self.send_lines([json.dumps({"id": rid, "result": False, "error": [21, "unknown job"]})])
-                        else:
-                            full_ex = (self.ex1_bytes + bytes.fromhex(ex2_hex))[: j.extranonce_size]
-                            self.bridge.submit_q.put((self, rid, j.job_id, full_ex, ntime, nonce))
         finally:
             with self.bridge.lock:
                 if self in self.bridge.clients:

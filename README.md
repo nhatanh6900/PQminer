@@ -9,6 +9,17 @@
 
 ---
 
+### v4.9.2 stability changes (unreleased)
+
+- **Windows.** GPU 0 keeps `smart_dual_config.json`. GPU 1 uses `smart_dual_config_gpu1.json` and separate logs, calibration, ports and task names. Use the same `-GpuId` for configuration and removal. If an old unsuffixed file contains a nonzero GPU ID, back it up and move it to the matching GPU file before configuring GPU 0. Review any saved task name and port overrides for conflicts. Check a GPU without starting anything with `./scripts/smart_dual_win.ps1 -GpuId 1 -CheckConfig`.
+- **Linux.** Rebuild both engines with `make all` and deploy them with the updated guard. The guard stops only its own process groups. Standalone worker pause mode requires an owned `--pearl-cmd` or a dedicated Pearl session identified by `PQMINER_PEARL_SID`. Use separate paths and ports if overriding the GPU-specific defaults.
+- **Prices.** In automatic mode, a failed refresh can reuse a price for up to 600 seconds from the last successful fetch. After that the guard returns to Pearl and disables NEB warm standby until prices recover. Explicit forced modes still take precedence.
+- **SOLO reconnect.** The bridge drops old jobs and reports interrupted submissions as errors. A disconnected request may already have reached the node. Its outcome is unknown and the bridge does not replay it.
+
+Run `make test-cpu` on Linux and `./tests/test_watchdog_config.ps1` in PowerShell for the offline regressions. The GPU reference suite requires CUDA, its dataset and test fixtures.
+
+---
+
 <a id="english"></a>
 
 ## English
@@ -66,7 +77,7 @@ Auto-updater strict GPG verification:
      -PearlWallet "<YOUR_PRL_WALLET>.rig01" `
      -NebWallet "<YOUR_NEB_WALLET>.rig01"
    ```
-   Always verify both addresses inside `smart_dual_config.json`, monitor `smart_dual_switches.csv`, and check your pool dashboards. Add `-GpuId 1` (and explicit `-ApiPort` if needed) for additional GPUs.
+   Always verify both addresses inside `smart_dual_config.json`, monitor `smart_dual_switches.csv`, and check your pool dashboards. For additional GPUs use the v4.9.2 source instructions above. The v4.9.1 release shares one configuration file per directory.
    To stop the watchdog & miners and remove all startup hooks:
    ```powershell
    powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\smart_dual_win.ps1 -UninstallWatchdog
@@ -189,6 +200,8 @@ Hoặc dùng qua updater:
      -PearlWallet "<VI_PEARL_CUA_BAN>.rig01" `
      -NebWallet "<VI_NEB_CUA_BAN>.rig01"
    ```
+   Từ mã nguồn v4.9.2, GPU 0 dùng `smart_dual_config.json`, GPU 1 dùng `smart_dual_config_gpu1.json`. Nếu tệp cũ chứa `GpuId` khác 0, hãy sao lưu và đổi tên tệp theo GPU đó, rồi kiểm tra lại tên tác vụ và cổng. Dùng cùng `-GpuId` khi cài hoặc gỡ.
+
    Kiểm tra lại hai ví trong `smart_dual_config.json`, file log chuyển coin `smart_dual_switches.csv` và dashboard pool. Khi cần dừng hoàn toàn cả watchdog lẫn miner:
    ```powershell
    powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\smart_dual_win.ps1 -UninstallWatchdog

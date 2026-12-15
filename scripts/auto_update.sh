@@ -318,7 +318,7 @@ if [ "$DOWNLOAD_OK" -eq 1 ]; then
     "${PKG_ROOT}/pqminer-v3-hop" --self-test >/dev/null
   fi
   if [ -f "${PKG_ROOT}/scripts/test_profit_guard_v110.py" ]; then
-    (cd "${PKG_ROOT}/scripts" && python3 -m unittest test_profit_guard_v110.py >/dev/null)
+    (cd "${PKG_ROOT}/scripts" && python3 -m unittest discover -s . >/dev/null)
   fi
 
   mkdir -p "${INSTALL_DIR}/bin" "${INSTALL_DIR}/build" "${INSTALL_DIR}/scripts" "${INSTALL_DIR}/hiveos" "${INSTALL_DIR}/src"
@@ -363,7 +363,7 @@ if [ "$DOWNLOAD_OK" -eq 1 ]; then
     atomic_install "${PKG_ROOT}/bin/pqminer-v3-hop" "/root/pqminer_v3_hop/build/pqminer-v3-hop" 0755
   fi
 
-  for f in profit_guard_v110.py test_profit_guard_v110.py auto_update.sh start-dual-v3.sh; do
+  for f in profit_guard_v110.py test_profit_guard_v110.py test_stability.py neb_solo_bridge.py auto_update.sh start-dual-v3.sh; do
     if [ -f "${PKG_ROOT}/scripts/${f}" ]; then
       local_mode=0644
       case "$f" in *.sh|*.py) local_mode=0755 ;; esac

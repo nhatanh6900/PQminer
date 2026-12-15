@@ -140,7 +140,7 @@ install -m 0755 "$ARG_TESS_BIN"  "$PKG/bin/neb-tess-miner"
 "$PKG/bin/neb-combined-miner" --version >/dev/null
 "$PKG/bin/pqminer-v3-hop" --self-test >/dev/null
 
-for sf in profit_guard_v110.py test_profit_guard_v110.py auto_update.sh start-dual-v3.sh neb_solo_bridge.py; do
+for sf in profit_guard_v110.py test_profit_guard_v110.py test_stability.py auto_update.sh start-dual-v3.sh neb_solo_bridge.py; do
   if [ -f "${ARG_WSL_REPO}/scripts/${sf}" ]; then
     python3 -c '
 import sys
@@ -254,7 +254,7 @@ rm -rf "$PKG" "$HIVE_PKG"
         Copy-Item $WinNebBin (Join-Path $winPkgDir "bin\neb-combined-miner.exe") -Force
         Copy-Item $WinTessBin (Join-Path $winPkgDir "bin\neb-tess-miner.exe") -Force
         Copy-Item $manifestPath (Join-Path $winPkgDir "release_manifest.json") -Force
-        foreach ($ws in @("profit_guard_v110.py", "test_profit_guard_v110.py", "auto_update.ps1", "smart_dual_win.ps1", "start-combined-v110.bat", "start-dual-v3.bat", "neb_solo_bridge.py")) {
+        foreach ($ws in @("profit_guard_v110.py", "test_profit_guard_v110.py", "test_stability.py", "auto_update.ps1", "smart_dual_win.ps1", "start-combined-v110.bat", "start-dual-v3.bat", "neb_solo_bridge.py")) {
             $sp = Join-Path $RepoRoot ("scripts\" + $ws)
             if (Test-Path $sp) { Copy-Item $sp (Join-Path $winPkgDir ("scripts\" + $ws)) -Force }
         }

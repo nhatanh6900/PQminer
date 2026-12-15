@@ -39,10 +39,10 @@ $(BUILD_DIR):
 $(BUILD_DIR)/%.o: src/pow/ref/%.c | $(BUILD_DIR)
 	$(CC) -O3 -std=c11 -Isrc -c $< -o $@
 
-$(CPP_OBJ): src/main.cpp src/neb_tess_engine.h src/pow/ref/blake3_min.h | $(BUILD_DIR)
+$(CPP_OBJ): src/main.cpp src/pearl_workers_linux.h src/neb_tess_engine.h src/pow/ref/blake3_min.h | $(BUILD_DIR)
 	$(CXX) -O3 -std=c++17 -Isrc -c $< -o $@
 
-$(COMB_CPP_OBJ): src/main_combined.cpp src/neb_combined_engine.h src/pow/ref/blake3_min.h | $(BUILD_DIR)
+$(COMB_CPP_OBJ): src/main_combined.cpp src/pearl_workers_linux.h src/neb_combined_engine.h src/pow/ref/blake3_min.h | $(BUILD_DIR)
 	$(CXX) -O3 -std=c++17 -Isrc -c $< -o $@
 
 $(TEST_CPP_OBJ): src/test_combined_ref.cpp src/neb_combined_engine.h | $(BUILD_DIR)
@@ -62,3 +62,12 @@ $(TEST_TARGET): $(COMB_CU_OBJ) $(TEST_CPP_OBJ) $(C_OBJS) | $(BUILD_DIR)
 
 clean:
 	rm -rf $(BUILD_DIR)
+
+.PHONY: test-cpu
+test-cpu: $(BUILD_DIR)/test-worker
+	python3 -m unittest discover -s scripts
+	python3 scripts/neb_solo_bridge.py --selftest
+	$(BUILD_DIR)/test-worker
+
+$(BUILD_DIR)/test-worker: tests/test_worker_scope.cpp src/pearl_workers_linux.h | $(BUILD_DIR)
+	$(CXX) -std=c++17 -Wall -Wextra -Isrc $< -o $@

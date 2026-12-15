@@ -402,54 +402,7 @@ static void on_sig(int) {
     if (eng) comb_set_abort(eng, 1u);
 }
 
-struct ProcEntry { pid_t pid = 0; pid_t ppid = 0; std::string comm; };
-static std::vector<ProcEntry> linux_read_procs() {
-    std::vector<ProcEntry> out;
-    DIR *dir = opendir("/proc");
-    if (!dir) return out;
-    struct dirent *de = nullptr;
-    while ((de = readdir(dir)) != nullptr) {
-        if (de->d_name[0] < '0' || de->d_name[0] > '9') continue;
-        pid_t pid = (pid_t)atoi(de->d_name);
-        if (pid <= 0) continue;
-        char path[64];
-        snprintf(path, sizeof(path), "/proc/%d/stat", (int)pid);
-        FILE *fp = fopen(path, "r");
-        if (!fp) continue;
-        char buf[512];
-        size_t nr = fread(buf, 1, sizeof(buf) - 1, fp);
-        fclose(fp);
-        buf[nr] = '\0';
-        char *lp = strchr(buf, '('), *rp = strrchr(buf, ')');
-        if (!lp || !rp || rp <= lp) continue;
-        ProcEntry e; e.pid = pid; e.comm.assign(lp + 1, (size_t)(rp - lp - 1));
-        char st_ch = 0; int pp = 0;
-        if (sscanf(rp + 1, " %c %d", &st_ch, &pp) >= 2) { e.ppid = (pid_t)pp; out.push_back(std::move(e)); }
-    }
-    closedir(dir);
-    return out;
-}
-
-static std::vector<pid_t> linux_find_pearl_workers() {
-    auto procs = linux_read_procs();
-    std::vector<pid_t> targets;
-    pid_t self = getpid();
-    for (const auto &p : procs) {
-        if (p.pid == self || p.comm != g_pearl_proc_name) continue;
-        for (const auto &par : procs) {
-            if (par.pid == p.ppid && par.comm == g_pearl_proc_name) {
-                targets.push_back(p.pid);
-                break;
-            }
-        }
-    }
-    if (targets.empty()) {
-        for (const auto &p : procs) {
-            if (p.pid != self && p.comm == g_pearl_proc_name) targets.push_back(p.pid);
-        }
-    }
-    return targets;
-}
+#include "pearl_workers_linux.h"
 
 static bool pearl_pause(uint32_t block_h = 0) {
     PauseMode pm = effective_pause_mode();
@@ -460,10 +413,11 @@ static bool pearl_pause(uint32_t block_h = 0) {
     if (pm == PauseMode::WORKER) {
         std::lock_guard<std::mutex> lk(g_worker_mtx);
         if (g_pearl_paused.load()) return true;
-        auto pids = linux_find_pearl_workers();
-        if (pids.empty()) return true;
-        for (pid_t w : pids) kill(w, SIGSTOP);
-        g_paused_worker_pids = std::move(pids);
+        const auto scope = PearlScope::for_child(g_pearl_pid);
+        for (pid_t w : scope.workers(g_pearl_proc_name)) {
+            if (scope.owns(w) && kill(w, SIGSTOP) == 0) g_paused_worker_pids.push_back(w);
+        }
+        if (g_paused_worker_pids.empty()) return false;
         g_pearl_paused.store(true);
         return true;
     }
@@ -479,14 +433,11 @@ static bool pearl_resume(uint32_t block_h = 0) {
     }
     if (pm == PauseMode::WORKER) {
         std::lock_guard<std::mutex> lk(g_worker_mtx);
-        bool was_paused = g_pearl_paused.exchange(false);
-        if (!was_paused && g_paused_worker_pids.empty() && !g_stop.load() && !g_in_atexit.load()) return true;
-        std::vector<pid_t> targets = g_paused_worker_pids;
-        auto live_pids = linux_find_pearl_workers();
-        for (pid_t w : live_pids) {
-            if (std::find(targets.begin(), targets.end(), w) == targets.end()) targets.push_back(w);
+        g_pearl_paused.store(false);
+        const auto scope = PearlScope::for_child(g_pearl_pid);
+        for (pid_t w : g_paused_worker_pids) {
+            if (scope.owns(w)) kill(w, SIGCONT);
         }
-        for (pid_t w : targets) kill(w, SIGCONT);
         g_paused_worker_pids.clear();
         return true;
     }
@@ -2788,12 +2739,17 @@ int main(int argc, char **argv) {
         else if (a == "--ext-neb-log" && i + 1 < argc) g_ext_log_path = argv[++i];
         else if (a == "--smart-dual-file" && i + 1 < argc) {
             smart_dual_file = argv[++i];
-            size_t slash = smart_dual_file.find_last_of("/\\");
-            std::string dir = (slash == std::string::npos) ? std::string() : smart_dual_file.substr(0, slash + 1);
-            g_switch_csv_path = dir + "smart_dual_switches.csv";
-            if (g_ext_log_path.empty()) g_ext_log_path = dir + "ext_neb_live.log";
-            calib_path = dir + "smart_dual_calib.json";
         }
+    }
+
+    // Derive paths after parsing so --gpu and --smart-dual-file can be in either order.
+    if (!smart_dual_file.empty()) {
+        size_t slash = smart_dual_file.find_last_of("/\\");
+        std::string dir = (slash == std::string::npos) ? std::string() : smart_dual_file.substr(0, slash + 1);
+        const std::string suffix = gpu_id > 0 ? "_gpu" + std::to_string(gpu_id) : "";
+        g_switch_csv_path = dir + "smart_dual_switches" + suffix + ".csv";
+        if (g_ext_log_path.empty()) g_ext_log_path = dir + "ext_neb_live" + suffix + ".log";
+        calib_path = dir + "smart_dual_calib" + suffix + ".json";
     }
 
     if (!bench_json.empty()) {
@@ -2817,6 +2773,11 @@ int main(int argc, char **argv) {
     std::atexit(pearl_resume_atexit);
     void *ssl_ctx = nullptr;
 #else
+    if (effective_pause_mode() == PauseMode::WORKER && pearl_cmd.empty() &&
+        !PearlScope::for_child(-1).valid()) {
+        fprintf(stderr, "Worker pause requires --pearl-cmd or PQMINER_PEARL_SID from the guard.\n");
+        return 1;
+    }
     signal(SIGINT, on_sig);
     signal(SIGTERM, on_sig);
     signal(SIGPIPE, SIG_IGN);
