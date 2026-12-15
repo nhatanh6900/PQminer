@@ -223,7 +223,38 @@ static bool extract_json_str(const std::string &j, const char *key, std::string 
     return true;
 }
 
+// Small, deterministic device check. No pool, dataset files or live models.
+static int gpu_smoke(int gpu_id) {
+    constexpr uint32_t n = 256;
+    int arch = NEB2_KEP1;
+    std::vector<uint8_t> samples(n * 784), labels(n);
+    for (uint32_t i = 0; i < n; ++i)
+        labels[i] = (uint8_t)syn2_get(&arch, i, samples.data() + i * 784);
+    auto *engine = comb_create_from_memory(gpu_id, n, samples.data(), labels.data(),
+                                          n, samples.data(), labels.data());
+    if (!engine) return 1;
+    bool ok = true;
+    for (int slot = 0; slot < 2 && ok; ++slot) {
+        uint8_t seed[32] = {}, packed[13000], wh[32], rh[32];
+        seed[0] = (uint8_t)(slot + 1);
+        neb2_model model{};
+        if (neb2_model_init(arch, seed, &model) != 0) { ok = false; break; }
+        neb2_model_hashes(&model, wh, rh);
+        for (size_t i = 0; i < sizeof(packed); ++i)
+            packed[i] = (model.w[2*i] & 15) | ((model.w[2*i+1] & 15) << 4);
+        uint32_t active = 0;
+        ok = comb_build_slot_gpu(engine, slot, packed, wh, false, &active) >= 0 &&
+             comb_verify_slot_grad_parity(engine, slot, packed);
+    }
+    comb_destroy(engine);
+    printf("[GPU SMOKE] two-slot gradient parity: %s\n", ok ? "PASS" : "FAIL");
+    return ok ? 0 : 1;
+}
+
 int main(int argc, char **argv) {
+    if (argc >= 2 && strcmp(argv[1], "--gpu-smoke") == 0)
+        return gpu_smoke(argc > 2 ? atoi(argv[2]) : 0);
+
     bool do_bench = false;
     bool bench_only = false;
     std::vector<const char *> pos_args;

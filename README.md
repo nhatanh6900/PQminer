@@ -16,7 +16,7 @@
 - **Prices.** In automatic mode, a failed refresh can reuse a price for up to 600 seconds from the last successful fetch. After that the guard returns to Pearl and disables NEB warm standby until prices recover. Explicit forced modes still take precedence.
 - **SOLO reconnect.** The bridge drops old jobs and reports interrupted submissions as errors. A disconnected request may already have reached the node. Its outcome is unknown and the bridge does not replay it.
 
-Run `make test-cpu` on Linux and `./tests/test_watchdog_config.ps1` in PowerShell for the offline regressions. The GPU reference suite requires CUDA, its dataset and test fixtures.
+Run `make test-cpu` on Linux and `./tests/test_watchdog_config.ps1` in PowerShell for the offline regressions. On an RTX 3060 Ti with CUDA, run `make test-gpu-smoke ARCH_FLAGS=-arch=sm_86` in a fresh checkout. This checks both slots against the CPU reference using generated samples, without a wallet or pool. The full GPU reference suite still requires its dataset and test fixtures.
 
 ---
 

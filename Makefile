@@ -45,7 +45,7 @@ $(CPP_OBJ): src/main.cpp src/pearl_workers_linux.h src/neb_tess_engine.h src/pow
 $(COMB_CPP_OBJ): src/main_combined.cpp src/pearl_workers_linux.h src/neb_combined_engine.h src/pow/ref/blake3_min.h | $(BUILD_DIR)
 	$(CXX) -O3 -std=c++17 -Isrc -c $< -o $@
 
-$(TEST_CPP_OBJ): src/test_combined_ref.cpp src/neb_combined_engine.h | $(BUILD_DIR)
+$(TEST_CPP_OBJ): src/test_combined_ref.cpp src/neb_combined_engine.h src/pow/ref/nebhash2.h | $(BUILD_DIR)
 	$(CXX) -O3 -std=c++17 -Isrc -c $< -o $@
 
 $(COMB_CU_OBJ): src/neb_combined_engine.cu src/neb_combined_engine.h src/neb_ie3_common.h | $(BUILD_DIR)
@@ -71,3 +71,8 @@ test-cpu: $(BUILD_DIR)/test-worker
 
 $(BUILD_DIR)/test-worker: tests/test_worker_scope.cpp src/pearl_workers_linux.h | $(BUILD_DIR)
 	$(CXX) -std=c++17 -Wall -Wextra -Isrc $< -o $@
+
+.PHONY: test-gpu-smoke
+test-gpu-smoke: $(TEST_TARGET) $(COMBINED_TARGET)
+	$(COMBINED_TARGET) --test-late-snipe
+	$(TEST_TARGET) --gpu-smoke
